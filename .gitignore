@@ -1,0 +1,45 @@
+# ── 데이터 원본(재배포하지 않음 — 저장소에 넣지 않음) ──
+raw/
+raw_backup/
+pitches/
+kbo_*.csv
+수동저장/
+공식페이지/
+텍스트사전*.csv
+# ── 계산 저장(열쇠별 pkl) · 임시 · 백업 ──
+결과/_자동*/
+결과/**/*.pkl
+결과/배율선택_정규시즌.csv
+_bak/
+_claude_tmp/
+_claude기억/
+보관/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+# ── 작업 기록(내부용) ──
+CLAUDE.md
+인수인계.md
+_인수인계/
+전변수_재시험_결과_20261027.md
+폴더설명_KBO.md
+requirements_kbo.txt
+조정성적_옮길문서_12개.zip
+recent_auto.csv
+# ── 결과/ 안의 내부 기록 · 캐시(표가 아닌 것) ──
+결과/_*/
+결과/_*.json
+결과/3_수정전*/
+결과/코드_*/
+결과/*.pkl
+결과/*.pdf
+결과/재수집_기준선.json
+# ── 기록 정리 · 공식 대조(저장소에 넣지 않음) ──
+_1_collect.ipynb
+_1_수집/
+# ── 그림 · 모형 · 영상 · 규정 원문 ──
+결과/**/*.png
+_cv/
+docs/규정/*.pdf
+docs/규정/2026_야구규약.txt
+docs/규정/2026_야구규칙.txt
