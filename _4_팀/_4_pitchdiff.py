@@ -50,6 +50,9 @@ import pandas as pd
 import _4_adjusted as AD
 import _4_season_pit as SP          # 11-27 — group_labels 안에 있던 import 를 맨 위로(계산에 쓰는 모듈은 맨 위 import — CLAUDE.md 3절)
 
+if tuple(AD.IBB_AS_BB) != tuple(SP.SS.IBB_AS_BB):      # 12-02 — 고의4구를 볼넷으로 세는 카운트: 정본(`_4_season_sim`)과 사본(`_4_adjusted`)이 다르면 멈춤
+    raise ValueError(f"IBB_AS_BB 가 다름 — _4_season_sim {SP.SS.IBB_AS_BB} · _4_adjusted {AD.IBB_AS_BB}")
+
 CATS = AD.CATS
 C = AD.C
 NCL = C + 1                                   # 0 = 타석이 안 끝남, 1 ~ 9 = CATS
@@ -333,7 +336,7 @@ def group_labels(pa, season, col, birth=None):
     col = 'batter_code' · 'pitcher_code'. pa 에 누계용 지난 시즌(2022 ~)이 같이 있어야 함."""
     birth = birth or {}
     s = str(season)
-    nmc, kind = ("batter_name", "b") if col == "batter_code" else ("pitcher_name", "p")
+    nmc, kind = ("batter_name", "b") if col == "batter_code" else ("rec_pitcher_name" if col == "rec_pitcher_code" else "pitcher_name", "p")      # 12-02 사용자 — 기록 투수 칸으로 부르면 이름도 기록 투수 이름
     se = pa.season.astype(str)
     prev = pa[se < s]
     car = (prev.groupby(col).size() if kind == "b" else prev.groupby(col).outs_made.sum() / 3.0).to_dict()
@@ -553,7 +556,7 @@ def tier_alert(lab, st, small):
 
 def tier_multipliers(pt, probs, pa, season, who="타자", ball=True, groups=None, ecache=None):
     """그 시즌의 상대 기용 수준(× 묶음) 배율 표(`ball_adjusted` 가 돌려주는 셋째 값과 같은 것)만 — 11번 시즌 중에 지난 시즌 것을 쓰려고(사용자 11-28)."""
-    opp = "pitcher_code" if who == "타자" else "batter_code"
+    opp = "rec_pitcher_code" if who == "타자" else "batter_code"        # 12-02 사용자 — 투수는 기록 투수
     y = str(season)
     if y not in set(pa.season) or (ball and y not in set(pt.season)):          # 11-28 검토 — 지난 시즌 자료가 없으면 멈춤(빈 표를 넘기지 않게)
         raise ValueError(f"tier_multipliers: {y} 시즌 자료가 타석표{' · 공 표' if ball else ''}에 없습니다")
@@ -578,7 +581,7 @@ def ball_adjusted(pt, probs, pa, season, who="타자", mode="반대", w_max=3.0,
          칸 수(groups 유무)가 맞아야 함. 지난해 · 지지난해 배율은 늘 그 해 것.
     반환 ({선수 코드: (비율 9, 타석)}, 상대 배율 조합표, 상대 기용 수준(× 묶음) 배율(attrs["타석"] = 칸마다 타석 수 · ["시즌"] · ["바꾼 칸"] = 0 칸 · 빈 칸 규칙으로 바꾼 것 — 11-28), 타석마다 무게 표)."""
     use_opp = bool(opp)                                                  # (아래에서 opp 는 상대 코드 열 이름으로 다시 씀)
-    me, opp = ("batter_code", "pitcher_code") if who == "타자" else ("pitcher_code", "batter_code")
+    me, opp = ("batter_code", "rec_pitcher_code") if who == "타자" else ("rec_pitcher_code", "batter_code")      # 12-02 사용자 — 투수는 기록 투수(타석 · 삼진 · 볼넷)
     yrs = [str(int(season) - d) for d in (0, 1, 2)]
     data, NT0, FIX, NOG = [], None, [], {}                                     # FIX = 0 칸 · 빈 칸 규칙으로 바꾼 칸(이 시즌 · 지난해 · 지지난해, 11-28)
     for y in yrs:
@@ -666,7 +669,7 @@ def ball_adjusted(pt, probs, pa, season, who="타자", mode="반대", w_max=3.0,
     inv = {i: cc for cc, i in pmap.items()}
     adj = {inv[i]: (V[i], N[i]) for i in range(n)}
     w = pd.DataFrame(W, columns=CATS)
-    for col in ("batter_code", "pitcher_code", "game_id", "cat", *AD.WO_COLS):     # 11-28 — 끝내기 안타 몫(pa_counts 가 씀)
+    for col in ("batter_code", "pitcher_code", "rec_pitcher_code", "game_id", "cat", *AD.WO_COLS):     # 11-28 — 끝내기 안타 몫(pa_counts 가 씀)
         w[col] = x[col].values
     w["pa_no"] = x.pa_no.astype(float).values
     tmf = _tier_frame(TM0, NT0, groups, season if tm is None else tm.attrs["시즌"], FIX, NOG, who=who, ball=ball, calc=season)
@@ -698,7 +701,7 @@ def pa_counts(res, who):
     """보정 결과(ball_adjusted 반환값) → 타석마다 보정 개수(결과 9종). 무게 × (그 선수 실제 타석 수 ÷ 그 선수 무게 합) —
     시즌 보정 성적과 같은 다시 나누기라 경기별 합 = 시즌 보정 개수. 사구는 보정 없음(무게 1, 사용자 10-21) — 나머지 8종만 (타석 − 사구)로 다시 나눔."""
     W = res[3]
-    me = "batter_code" if who == "타자" else "pitcher_code"
+    me = "batter_code" if who == "타자" else "rec_pitcher_code"          # 12-02 — 투수는 기록 투수
     Y = AD.cat_matrix(W)                                               # 11-28 — 끝내기 안타 타석은 1 · 2 · 3루타 몫
     A = Y * W[CATS].to_numpy()
     hbp = Y[:, IHBP] > 0
@@ -708,7 +711,7 @@ def pa_counts(res, who):
     tot = s.groupby(key).transform("sum").values
     n = pd.Series((~hbp).astype(float)).groupby(key).transform("sum").values
     f = np.where(hbp, 1.0, n / np.maximum(tot, 1e-12))
-    out = W[["game_id", "pa_no", "batter_code", "pitcher_code", "cat"]].copy()
+    out = W[["game_id", "pa_no", "batter_code", "pitcher_code", "rec_pitcher_code", "cat"]].copy()
     out[CATS] = A * f[:, None]
     return out
 

@@ -33,6 +33,9 @@ import _4_season_ind as IND
 import _4_pitchseq as PSQ
 import _3_baserun_actual as B
 
+if tuple(B.IBB_AS_BB) != tuple(SS.IBB_AS_BB):        # 12-02 — 고의4구를 볼넷으로 세는 카운트: 정본(`_4_season_sim`)과 사본(`_3_baserun_actual`)이 다르면 멈춤
+    raise ValueError(f"IBB_AS_BB 가 다름 — _4_season_sim {SS.IBB_AS_BB} · _3_baserun_actual {B.IBB_AS_BB}")
+
 ITEMS = ("s1_to3", "s2_score", "d1_score", "tag23", "sac_fly", "sb_try", "sb_safe", "sb2_try", "sb2_safe")
 LEAGUE_ITEMS = ()
 K_ALIAS = {"sb2_try": "sb_try", "sb2_safe": "sb_safe"}    # RUN_K 에 없는 항목 — 같은 성격 항목의 k
@@ -44,7 +47,11 @@ _CLS_OC = [PSQ.cls_of(o) for o in SS.ALL]               # 결과 번호 → 공 
 # ============================================================ 1. 주루 기회 · 선수 능력
 def opps_by_date(p, season, extra=False):
     """그 시즌 정규시즌 투구 기록 → 주루 기회 표(경기 날짜 d 열 포함, 주자 코드는 정수).
-    extra=True(11-14) = 1·3루 도루 분리 항목(sb1_* · sb13_*)도 — `_3_baserun_actual.opportunities`."""
+    extra=True(11-14) = 1·3루 도루 분리 항목(sb1_* · sb13_*)도 — `_3_baserun_actual.opportunities`.
+    11-30 사용자 — 엔진 제외 판정표의 '경기째' 경기는 주루 기회에서 통째로 뺌(4번 득점 가치와 같은 기준 — 등판 단위는 안 뺌). 저장 열쇠에 `VER.exc_stamp()` 를 넣을 것."""
+    drop = set(SS.VER.exc_table()["games"])
+    if drop:
+        p = p[~p["game_id"].astype(str).isin(drop)]
     pa = B.attach_runners(B.build_pa_table(p[p["season"].astype(str) == str(season)]))      # 11-26 시간 — `B.run` 이 같이 만들던 기회 표 · 리그 표(안 씀)를 안 만듦. pa 는 같은 식
     pa["d"] = pa["game_id"].str[:8]
     parts = []
@@ -284,9 +291,11 @@ class RunSim(SS.Sim):
         return IND.ibb_prob(R, s, inn, lead, st.get(b, IND.IBB_STR_DEF), st.get(nb, IND.IBB_STR_DEF), adv(b), adv(nb), wo)
 
     def _pitches(self, p):
+        """옛 표본 길 — 5번 옛 운용 규칙 비교 전용(설정 OLD_PITCH 를 켠 엔진만, 아니면 멈춤 — `SS.Sim._old_pitch_stop`)."""
         X = self.X
         if X is None:
             return super()._pitches(p)
+        self._old_pitch_stop()
         a = X["pitch_own"].get(p)
         n = 0 if a is None else len(a)
         if n and self.rng.random() < n / (n + X["pitch_k"]):
@@ -839,7 +848,7 @@ def make_sim(SEA, S, seed, RR, X=None, stadium=None):
     """X(`_4_season_ind.extras`) · stadium 을 주면 개인 · 팀 · 구장 값(3번), 안 주면 예전(7번)."""
     c = SEA.cfg
     return RunSim(S["V"], S["H"], SEA.E, SEA.T, SEA.q, SEA.pull, S["pl"], SEA.hb, SEA.hp, c["K_H2H"],
-                  max_inn=c["MAX_INN"], seed=seed, RR=RR, X=X, stadium=stadium)
+                  max_inn=c["MAX_INN"], seed=seed, RR=RR, X=X, stadium=stadium, old_pitch=c.get("OLD_PITCH"))
 
 
 # ============================================================ 4. 시즌 전 예측(2026 처음 10경기 확인용, 사용자 10-15)

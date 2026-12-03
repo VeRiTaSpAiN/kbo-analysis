@@ -95,9 +95,9 @@ def season_inputs(p_all, season, run_seasons, raw_dir="raw", k_bat=150, k_pit=20
     S["lg_arr"] = np.array([S["lg"].get(o, 0.0) for o in OUTCOMES])
     S["CB"] = _counts(pa, ["_bc"])
     S["CBT"] = _counts(pa, ["_bc", "field_team"])
-    S["CH"] = _counts(pa, ["_bc", "_pc"])
-    S["CP"] = _counts(pa, ["_pc"])
-    S["CPT"] = _counts(pa, ["_pc", "bat_team"])
+    S["CH"] = _counts(pa, ["_bc", "_rpc"])              # 12-02 사용자 — 결과 · 맞대결은 기록 투수(`_rpc`, `_3_backtest.prep_batters`)
+    S["CP"] = _counts(pa, ["_rpc"])
+    S["CPT"] = _counts(pa, ["_rpc", "bat_team"])
     # 불펜 역할 — `_4_offense_lineup` 9부와 같은 규칙(세이브 기록 + 교체 감지, 등판 10 이상)
     if box is None:
         box = KP.build_boxscores(raw_dir, season=[str(season)], verbose=False)
@@ -131,10 +131,11 @@ def season_inputs(p_all, season, run_seasons, raw_dir="raw", k_bat=150, k_pit=20
     S["braw"] = _b.groupby("_bc")["batter_name"].agg(lambda x: x.value_counts().index[0]).to_dict()
     S["_par"] = {}
     if platoon or park:
-        pa3 = M.pa_frame(pr, report=False)
+        pa3 = M.pa_frame(BT.ibb_as_bb(pr), report=False)   # 12-02 검토 — 좌우 · 구장 재료도 주 벡터와 같게(2-0 · 3-0 · 3-1 고의4구 = 볼넷, 사본)
         pa3 = pa3[pa3["outcome"].isin(OUTCOMES)].copy()
         pa3["_bc"] = _nc.code_str(pa3["batter_code"]).fillna("").values
         pa3["_pc"] = _nc.code_str(pa3["pitcher_code"]).fillna("").values
+        pa3["_rpc"] = BT.rec_codes(pa3)                    # 12-02 — 기록 투수(좌우 결과 세기, 빈 값이면 멈춤)
         if platoon:
             S["plat"] = plat_inputs(pa3, pa)
         if park:
@@ -490,16 +491,24 @@ def _ratio(sub, tot):
     return np.where(b > 0, a / np.where(b > 0, b, 1.0), 1.0)
 
 
+_NOTED = set()                       # `plat_inputs` 가 이미 찍은 알림 글(같은 글을 경기일마다 다시 찍지 않게 — 알림에만 씀)
+
+
 def plat_inputs(pa3, pa):
     """좌우 재료 — pa3 = 그 시즌까지 최대 3시즌 타석(개인 좌우 · 리그 좌우 · 맞대결), pa = 그 시즌 타석(손 판정).
     투수 손 = 가장 많이 던진 손, 타자 타석 쪽 = 그 손 투수를 상대로 가장 많이 선 쪽(양타는 대개 반대쪽)."""
     q = pa3[pa3["stance"].isin(["L", "R"]) & pa3["throws"].isin(["L", "R"])]
     side = q.groupby(["_bc", "throws"])["stance"].agg(lambda x: x.value_counts().index[0]).to_dict()
     throws = pa3[pa3["throws"].isin(["L", "R"])].groupby("_pc")["throws"].agg(lambda x: x.value_counts().index[0]).to_dict()
+    _nh = sorted(set(pa["_rpc"] if "_rpc" in pa.columns else pa3["_rpc"]) - set(throws))      # 12-02 사용자 — 알림만(계산은 그대로): `matchup` 은 손을 못 찾으면 좌우 조정을 건너뜀. 그 시즌 타석의 기록 투수만 봄
+    _msg = f"  알림 — 좌우 재료: 던지는 손을 못 찾은 기록 투수 {len(_nh)}명(그 투수 타석은 좌우 조정 없이 계산): " + " · ".join(_nh[:20]) + (" …" if len(_nh) > 20 else "")
+    if _nh and _msg not in _NOTED:                                          # 경기일마다 다시 불려도(`season_inputs`) 같은 글은 한 번만
+        _NOTED.add(_msg)
+        print(_msg)
     return dict(CBH=_counts(q, ["_bc", "throws"]), CB3=_counts(pa3, ["_bc"]),
-                CPS=_counts(q, ["_pc", "stance"]), CP3=_counts(pa3, ["_pc"]),
+                CPS=_counts(q, ["_rpc", "stance"]), CP3=_counts(pa3, ["_rpc"]),      # 12-02 — 결과는 기록 투수(손 `throws` 는 던진 투수 코드로 찾음)
                 LGSH=_counts(q, ["stance", "throws"]), LG3=_counts(q.assign(_a=1), ["_a"]).get((1,)),
-                CH3=_counts(pa3, ["_bc", "_pc"]), side=side, throws=throws, n=len(q))
+                CH3=_counts(pa3, ["_bc", "_rpc"]), side=side, throws=throws, n=len(q))
 
 
 PARK_MIN_GAMES = 30     # 구장 배율을 낼 최소 경기 수(그 구장 · 그 시즌까지) — 모자라면 배율 1(보조 구장: 울산 · 포항 · 청주 등)
@@ -1586,7 +1595,7 @@ PS_SP_MIN_RECENT = 3     # 선발 후보 = 그 안에 선발 등판이 이 횟�
 PS_CL_MIN_SV = 3         # 확실한 마무리 = 그 안의 팀 세이브 중 이 개수 이상이면서
 PS_CL_SHARE = 0.5        #                 이 비율 이상을 올린 투수. 없으면 불펜 중 기대 실점이 가장 낮은 투수
 PS_TEAM_NAME = {"HH": "한화", "HT": "KIA", "KT": "KT", "LG": "LG", "LT": "롯데", "NC": "NC", "OB": "두산", "SK": "SSG",
-                "SS": "삼성", "WO": "키움"}
+                "SS": "삼성", "WO": "히어로즈"}
 
 
 def ps_team_window(p, team, games=PS_SP_GAMES):
@@ -1628,7 +1637,7 @@ def ps_run_values(S):
 
 # 11-25 사용자 승인 — 원본에 벤치 명단(homeEntry · awayEntry)이 비어 출전 선수만 있는 경기는 같은 시리즈의 명단으로 채움.
 #   {채울 경기: 명단을 가져올 경기}. **여기 적힌 경기만 채움**(자동으로 채우지 않음 — 2027 부터는 채우기 전에 사용자 확인).
-#   2022 플레이오프 3차전(10-27 LG @ 키움): 키움 15명 · LG 21명뿐 → 4차전 명단(30명, 1 · 2 · 4차전이 서로 같고 3차전 출전자를 모두 포함).
+#   2022 플레이오프 3차전(10-27 LG @ 히어로즈): 히어로즈 15명 · LG 21명뿐 → 4차전 명단(30명, 1 · 2 · 4차전이 서로 같고 3차전 출전자를 모두 포함).
 ENTRY_FILL = {"55551027LGWO02022": "55551028LGWO02022"}
 PS_ENTRY_N = 30          # 포스트시즌 출장자 명단 인원(2022 ~ 26 포스트시즌 76경기 확인) — 이보다 적으면 `entry_check` 가 알림
 

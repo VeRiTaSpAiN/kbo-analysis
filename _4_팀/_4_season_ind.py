@@ -59,12 +59,17 @@
   - 리그 진루 전이표 자체(위 항목이 아닌 갈래 — 실책 · 주루사 구성 등)는 여전히 전년도 리그 실측이 바탕(개인 승산비로 보정).
 """
 
+import hashlib
+import json
+import os
+
 import numpy as np
 import pandas as pd
 
 import _3_pinch_run as PRN          # 11-27 — 함수 안 import 를 맨 위로(저장 열쇠의 코드 지문이 따라가게 — C:\\KBO\\CLAUDE.md 규칙 10)
 import _3_speed_group as SG
 import _4_season_sim as SS
+import _4_ver as VER                 # 12-01 — 경기 몫 지문(`game_marks`)
 
 NO = SS.NO
 K_ITEM = {"gidp": 20, "ibb": 80, "g23_free": 640, "g34_free": 10, "t12": 320, "tag23_i": 640, "sac_fly_i": 640}
@@ -115,7 +120,7 @@ def platoon(hist, plat):
     x["bh"] = np.where(x.bhand.isin(["L", "R"]), x.bhand, "R")
     x["th"] = np.where(x.throws.isin(["L", "R"]), x.throws, "R")
     out = {}
-    for who, key, opp, k in (("b", "batter_code", "th", K_PLAT_BAT), ("p", "pitcher_code", "bh", K_PLAT_PIT)):
+    for who, key, opp, k in (("b", "batter_code", "th", K_PLAT_BAT), ("p", SS.PIT_KEY, "bh", K_PLAT_PIT)):      # 12-02 검토 — 투수 개인 좌우도 기록 투수
         tot = _counts(x, key)
         own = x.groupby(key)["bh" if who == "b" else "th"].agg(lambda s: s.mode().iloc[0])
         for (c, h), cnt in _counts(x, [key, opp]).items():
@@ -134,14 +139,14 @@ CTX_K = 30               # 11-11 상황 배율 — 칸마다 이 건수만큼 1 
 
 def _hist_pred(hist, V, plat):
     """지난 타석마다 예측(선수 벡터 · log5 · 리그 좌우, 구장 · 홈 없이)과 실제 — 구장 배율 · 상황 배율이 같이 씀. 반환 (타석 표, 예측 (n, 13), 실제 (n, 13)) 또는 None."""
-    m = (hist.oc.isin(SS.OUTS) & hist.batter_code.isin(list(V["bat"])) & hist.pitcher_code.isin(list(V["pit"]))).to_numpy()
+    m = (hist.oc.isin(SS.OUTS) & hist.batter_code.isin(list(V["bat"])) & hist[SS.PIT_KEY].isin(list(V["pit"]))).to_numpy()      # 12-02 검토 — 투수 벡터 열쇠 = 기록 투수
     if not m.any():
         return None
     bf = hist.groupby(["game_id", "pitcher_code"]).cumcount().to_numpy()      # 그 경기 그 투수의 몇 번째 상대 타자(0부터 — 타석표가 경기 · 타석 순서라 그대로 셈)
     x = hist[m]
     L = V["league"]
     bh = np.where(x.bhand.isin(["L", "R"]), x.bhand, "R"); th = np.where(x.throws.isin(["L", "R"]), x.throws, "R")
-    bv = np.stack([V["bat"][b][0] for b in x.batter_code]); pv = np.stack([V["pit"][p][0] for p in x.pitcher_code])
+    bv = np.stack([V["bat"][b][0] for b in x.batter_code]); pv = np.stack([V["pit"][p][0] for p in x[SS.PIT_KEY]])
     pl = np.stack([plat.get((a, c), np.ones(NO)) for a, c in zip(bh, th)])
     v = bv * pv / np.where(L > 0, L, 1) * pl; v = v / v.sum(1, keepdims=True)
     oi_ = x.oc.map(SS.IDX).to_numpy()
@@ -209,12 +214,14 @@ def park(hist, V, plat, pred=None):
 
 
 def pull_team(cur):
-    """팀별 교체 — 그 시즌 그 경기 전까지, (팀, 역할, 투구 수 칸, 이닝 끝) 칸 {키: (교체 수, 타석 수)}."""
-    x = cur[cur.교체.notna()]
+    """팀별 교체 — 그 시즌 그 경기 전까지, (팀, 역할, 투구 수 칸, 이닝 끝) 칸 {키: (교체 수, 타석 수)}.
+    11-30 — 제외 줄(경기째 · 등판전부 · 투구수만)은 안에서 뺌 · 투구 수 = 시작투구 + 끝투수투구 + 도중투구(`SS.pc_after`)."""
+    x = SS.mat_pitch(cur)
+    x = x[x.교체.notna()]
     if not len(x):
         return {}
     role = np.where(x.pitcher_role.eq("선발"), "선발", "구원")
-    pc = SS.pb_arr(role, (x.시작투구 + x.투구).to_numpy(), top=True)      # 11-26 — 넓은 칸(역할마다 따로 · 촘촘)
+    pc = SS.pb_arr(role, SS.pc_after(x), top=True)      # 11-26 — 넓은 칸(역할마다 따로 · 촘촘)
     g = pd.DataFrame({"t": x.field_team.to_numpy(), "r": role, "pc": pc, "ie": x.이닝끝.astype(int).to_numpy(), "y": x.교체.to_numpy()}).groupby(["t", "r", "pc", "ie"]).y
     a = g.agg(["sum", "size"])
     return {k: (float(s), float(n)) for k, (s, n) in zip(a.index, a.to_numpy())}
@@ -341,6 +348,8 @@ def extras(PA, OPS, SEA, S, weights, date):
     """그 경기 날짜 기준(그 시즌은 전날까지) 개인 값 묶음 X — `RunSim(X=…)`."""
     season = SEA.season
     d = str(date).replace("-", "")
+    PAF = PA                                                  # 11-30 사용자 — 받은 표 그대로(강판 재료 · 투구 수 표본은 함수 안에서 따로 거름: 리드 계산에 경기 전체 줄이 필요 · '투구수만' 까지 뺌)
+    PA = SS.mat(PA)                                           # 배우는 재료 — `엔진제외_범위` 경기째 · 등판전부 줄을 뺌(칸이 없으면 멈춤)
     keep = PA.season.isin(list(weights)) & ((PA.season != season) | (PA.game_date < str(date)))
     hist = PA[keep]
     ev = gidp_events(hist)
@@ -355,8 +364,8 @@ def extras(PA, OPS, SEA, S, weights, date):
     ball_rate = ball_rates(PA, season, date) if SEA.cfg.get("BALL_DIR") else None       # 11-10 — 복기: 그 타석 타구의 성질(실제 판정이 없을 때 쓰는 비율)
     o = OPS[OPS.season.isin(list(weights)) & ((OPS.season != season) | (OPS.d < d))]
     ibb, iL = item_rates(o[o.item == "ibb"], weights, K_ITEM["ibb"])
-    cur = PA[(PA.season == season) & (PA.game_date < str(date))]
-    pc_ = pull_ctx(PA, season) if SEA.cfg.get("PULL_CTX") else None              # 11-17 — 선발 강판 이닝 · 점수 차(리그 공통)
+    cur = PAF[(PAF.season == season) & (PAF.game_date < str(date))]              # 팀 강판 재료(안에서 거름)
+    pc_ = pull_ctx(PAF, season) if SEA.cfg.get("PULL_CTX") else None             # 11-17 — 선발 강판 이닝 · 점수 차(리그 공통)
     pred = _hist_pred(hist, S["V"], SEA.E["plat"])            # 11-11 — 구장 배율 · 상황 배율이 같이 쓰는 지난 타석 예측(한 번만)
     return {**run2(PA, OPS, SEA, S, date, gidp=(gidp, gL)),                                                          # 11-14 — 주루 · 작전 새 규칙(설정으로 켠 것만, 안 켜면 빈 dict)
             "gidp": gidp, "gidp_L": gL, "ibb": ibb, "ibb_L": iL, "bat_adv": bat_adv, "ball_rate": ball_rate,
@@ -364,12 +373,131 @@ def extras(PA, OPS, SEA, S, weights, date):
             "ctx": ctx_mult(hist, S["V"], SEA.E["plat"], pred=pred) if SEA.cfg.get("CTX_MULT") else None,       # 11-11 — 상황 배율(주자 × 아웃 · 선발 바퀴), 설정 CTX_MULT
             "plat": platoon(hist, SEA.E["plat"]), "park": park(hist, S["V"], SEA.E["plat"], pred=pred),
             "pull": pull_team(cur), "pull_k": K_PULL, "pitch_k": PITCH_K,
-            "pull_p": pull_pitcher(PA, SEA, date, ctx=pc_) if SEA.cfg.get("PULL_P") else None,          # 11-17 — 투수별 강판(설정 PULL_P)
+            "pull_p": pull_pitcher(PAF, SEA, date, ctx=pc_) if SEA.cfg.get("PULL_P") else None,          # 11-17 — 투수별 강판(설정 PULL_P)
             "pull_ctx": pc_,                                                                   # 11-17 — 선발 강판 이닝 · 점수 차(설정 PULL_CTX)
             "pseq": pitch_seq(SEA, date),                                                     # 11-17 — 공 하나씩(설정 PITCH_SEQ)
             "pen3": SEA.cfg.get("PEN_3DAY"),                                                  # 11-17 — 3연투 팀 규칙(설정 PEN_3DAY, `_4_pen_pick`)
             "date": str(date)[:10],                                                           # 11-17 — 경기 날짜(포스트시즌 새 엔진 불펜 후보 피로 · 최근 등판)
-            "pitch_own": pitch_own(PA, season, date)}
+            "pitch_own": pitch_own(PAF, season, date)}
+
+
+# ============================================================ 12-01 명단 열쇠 — 경기 자료 지문에 붙이는 '그 경기 몫'(사용자 12-01)
+# 경기마다 저장하는 결과의 열쇠에는 경기 자료 지문(`_4_ver.game_fp` — 타석 · 공 기록)이 들어가는데, 아래 셋은 거기에 안 잡혔음:
+#   ① 선 쪽 고정 표(그 날짜에 걸린 줄 가운데 그 경기 명단 선수) ② 묶음 값(외국인 · 아시아쿼터 · 신인 — 7번 명단 파일의 '묶음' 칸을 고쳐도 옛 저장을 읽었음)
+#   ③ 그날 구장 · 상황 배율(벡터를 가진 선수의 지난 타석으로 재는 값이라 **다른 팀** 그날 명단이 바뀌어도 값이 바뀜).
+# ③ 은 값을 알려면 날짜마다 날짜 재료 · 배율을 계산해야 해서(하루 약 1.3초) 두 겹으로 둠: 날짜마다 (입력 지문, 값 지문)을 `결과/_자동기록_날짜배율.json` 에 적어 두고,
+#   입력 지문이 같으면 값 계산을 건너뜀. 입력 = 그 날짜 직전 경기까지의 경기 자료 지문 · 설정(단계 포함) · 주루 무게 · 모듈 판 · 그날 출발 벡터를 받을 수 있는 선수 묶음(`Season.start_codes`
+#   — 누가 벡터를 갖는지는 그 날짜 전 타석(= 경기 자료 지문)과 이 묶음으로 정해짐) · 그 선수들의 묶음 값. 열쇠에 들어가는 것은 값 지문 — 입력이 바뀌어도 배율 값이 같으면 다시 안 돎.
+DAY_REC = "_자동기록_날짜배율.json"
+
+
+def day_value(PAm, SEA, S, weights, date):
+    """그 날짜의 구장 배율 · 상황 배율 값 지문(12글자) — `extras` 의 "park" · "ctx" 와 같은 식. PAm = `SS.mat(X_OF 가 쓰는 타석표)`. 값은 소수 10자리로 맞춰 해시(기계마다 끝자리가 달라도 같게)."""
+    season = SEA.season
+    hist = PAm[PAm.season.isin(list(weights)) & ((PAm.season != season) | (PAm.game_date < str(date)))]
+    pred = _hist_pred(hist, S["V"], SEA.E["plat"])
+    parts = [("park", park(hist, S["V"], SEA.E["plat"], pred=pred))]
+    if SEA.cfg.get("CTX_MULT"):
+        parts.append(("ctx", ctx_mult(hist, S["V"], SEA.E["plat"], pred=pred)))
+    h = hashlib.md5()
+    for name, d in parts:
+        h.update(name.encode())
+        for k in sorted(d or {}, key=str):
+            h.update(str(k).encode()); h.update((np.round(np.asarray(d[k], float), 10) + 0.0).tobytes())
+    return h.hexdigest()[:12]
+
+
+def _rec_read(path):
+    if not path or not os.path.exists(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError) as e:                      # 기록은 속도용 — 못 읽으면 알리고 전부 다시 계산(값은 같음)
+        print(f"[날짜 배율 기록을 못 읽었습니다 — 전부 다시 계산] {type(e).__name__}: {e}")
+        return {}
+
+
+def day_marks(SEA, PA, weights, dates, prev_of, rec_path=None, log=print):
+    """{날짜: 그날 구장 · 상황 배율 값 지문} — 두 겹(위 설명). prev_of(날짜) = 그 날짜 직전 경기까지의 경기 자료 지문. 새로 계산한 날짜가 있으면 기록 파일을 고쳐 씀."""
+    season = str(SEA.season)
+    gb = getattr(SEA, "gb", None)
+    st = SS.stage_of(SEA.cfg)
+    sig = SS.key(sorted((str(k), repr(v)) for k, v in SEA.cfg.items() if k != "MY_TEAM"), sorted(weights.items()),
+                 VER.code("_4_season_sim", "_4_season_pit", "_4_season_ind"), sorted(gb.fix.items()) if gb is not None else None,
+                 VER.exc_stamp())                              # 엔진 제외 판정표 지문(배율 재료 `SS.mat` 가 이 표로 줄을 뺌 — '투구수만' 처럼 타석 줄 지문에 안 잡히는 변경까지)
+    rec = _rec_read(rec_path)
+    out, new, PAm = {}, 0, None
+    for d in sorted({str(x)[:10] for x in dates}):
+        xb, xp = SEA.start_codes(d, st)
+        grp = None if gb is None else (sorted((int(c), gb.label("b", c, None, season)) for c in xb),
+                                       sorted((int(c), gb.label("p", c, v[1], season)) for c, v in xp.items()))
+        inp = SS.key(prev_of(d), sig, sorted(int(c) for c in xb), sorted((int(c), v[0]) for c, v in xp.items()), grp)
+        k = f"{season}|{sig}|{d}"
+        e = rec.get(k)
+        if isinstance(e, dict) and e.get("in") == inp and isinstance(e.get("v"), str):
+            out[d] = e["v"]
+            continue
+        if PAm is None:
+            PAm = SS.mat(PA)
+        v = day_value(PAm, SEA, SEA.state(d), weights, d)
+        rec[k] = {"in": inp, "v": v}
+        out[d] = v
+        new += 1
+    if new and rec_path:
+        tmp = f"{rec_path}.{os.getpid()}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(rec, f, ensure_ascii=False)
+            os.replace(tmp, rec_path)
+        except OSError as e:                                 # 기록을 못 남겨도 값은 맞음 — 다음에 다시 계산할 뿐이라 알리기만
+            print(f"[날짜 배율 기록을 못 썼습니다 — 다음 실행 때 다시 계산] {type(e).__name__}: {e}")
+    if log:
+        log(f"날짜 배율 지문 {len(out)}일 — 새로 계산 {new} · 기록에서 읽음 {len(out) - new}")
+    return out
+
+
+def game_marks(FP, SEA, ROS, PA, weights, rec_path=None, log=print, E=None):
+    """경기 자료 지문 FP({game_id: 지문} — 그 시즌 경기)에 그 경기 몫 셋(선 쪽 고정 · 묶음 값 · 그날 배율 값)을 붙인 새 사전(`_4_ver.game_extra`). 다시 불러도 두 번 안 붙음.
+    SEA = 명단(`extra`)까지 붙인 시즌 재료, ROS = 경기별 명단표, PA = X_OF 가 `extras` 에 넘기는 타석표(야수 등판 · 투수 타격 타석을 뺀 표), weights = 주루 무게(RUN_W).
+    E = 엔진이 그 경기에 쓰는 명단(`_4_roster.Entries` — ① 단계면 `staged(1)`). 주면 그 경기 선수 = 명단표의 그 경기 줄 + E 가 돌려주는 선수(명단이 모자라 직전 경기 명단으로 대신한 경기 · ① 의 직전 경기 명단까지).
+    선수마다 넣는 값 = 묶음 + 그 날짜 손 표의 타석 손 · 던지는 손(날짜 재료 `V['hands']` — 앞 경기 명단의 투타 글자를 고치면 그 선수가 있는 뒤 경기가 다시 돌게)."""
+    season = str(SEA.season)
+    g = SEA.pa[SEA.pa.season == season].drop_duplicates("game_id")[["game_id", "game_date"]]
+    g = g[g.game_id.isin(set(FP))].sort_values(["game_date", "game_id"], kind="mergesort")
+    date_of = {a: str(b)[:10] for a, b in zip(g.game_id, g.game_date)}
+    base = {a: str(FP[a]).split("+")[0] for a in g.game_id}
+    gids, days = list(g.game_id), [date_of[a] for a in g.game_id]
+    first = {}
+    for i, d in enumerate(days):
+        first.setdefault(d, i)
+
+    def prev_of(d):
+        i = first[d]
+        return ("첫날", base[gids[0]]) if i == 0 else ("직전", base[gids[i - 1]])
+    marks = day_marks(SEA, PA, weights, sorted(first), prev_of, rec_path, log)
+    R = ROS[ROS.season.astype(str) == season]
+    codes = {a: set(int(c) for c in x) for a, x in R.groupby("game_id").code}
+    kind = {int(c): k for c, k in zip(R.code, R["구분"])}
+    gb = getattr(SEA, "gb", None)
+    hands = {}
+
+    def codes_of(a):
+        cs = codes.get(a)
+        if E is None:
+            return cs
+        more = {int(c) for v in E(a).values() for k in ("투수", "타자") for c in v[k]}
+        return more if cs is None else cs | more
+
+    def more_of(a):
+        d = date_of[a]
+        if d not in hands:
+            hands[d] = SEA._side_keys({}, d).get("hands") or ({}, {})
+        hb, hp = hands[d]
+        return sorted((int(c), None if gb is None else gb.label("p" if kind.get(int(c)) == "투수" else "b", c, None, season), hb.get(int(c)), hp.get(int(c)))
+                      for c in (codes_of(a) or ()))
+    return VER.game_extra(FP, date_of, codes_of=codes_of, more_of=more_of, day_of=marks.__getitem__)
 
 
 def pitch_seq(SEA, date):
@@ -410,10 +538,11 @@ def _lead_after(x):
 
 def _pull_rows(x):
     lead = pd.Series(_lead_after(x), index=x.index) if ("is_home_bat" in x.columns and len(x)) else pd.Series(0, index=x.index)
+    x = SS.mat_pitch(x)                                       # 11-30 — 제외 줄(경기째 · 등판전부 · 투구수만)은 리드를 경기 전체 줄로 센 **뒤에** 뺌
     x = x[x.교체.notna()]
     lead = lead.reindex(x.index)
     role = np.where(x.pitcher_role.eq("선발"), "선발", "구원")
-    pcv = (x.시작투구 + x.투구).to_numpy().astype(float)
+    pcv = SS.pc_after(x).astype(float)                        # 11-30 — 시작투구 + 끝투수투구 + 도중투구
     return pd.DataFrame({"pit": x.pitcher_code.astype(int).to_numpy(), "role": role, "team": x.field_team.to_numpy(),
                          "pc": pcv, "pcb": SS.pb_arr(role, pcv, top=True),      # pcb = 넓은 칸(11-26)
                          "gr": (x.경기실점 + x.runs.fillna(0)).clip(upper=6).astype(int).to_numpy(),
@@ -529,7 +658,8 @@ _PULL_MEMO = {}
 
 def _pa_key(PA, season):
     """메모 열쇠 — 타석표 내용으로(11-17: 노트북이 `SP.drop_pos(PA)` 를 부를 때마다 새 표라 id 로는 매번 다시 계산했음. 값은 같음)."""
-    return (season, len(PA), float(PA.runs.fillna(0).sum()), str(PA.game_id.iloc[0]) if len(PA) else "", str(PA.game_id.iloc[-1]) if len(PA) else "")
+    return (season, len(PA), float(PA.runs.fillna(0).sum()), str(PA.game_id.iloc[0]) if len(PA) else "", str(PA.game_id.iloc[-1]) if len(PA) else "",
+            SS.VER.exc_stamp())                               # 11-30 — 엔진 제외 판정표가 바뀌면 다시
 
 
 def _pull_history(PA, season):
@@ -665,6 +795,11 @@ def ibb_feats(hist):
     m = ((b & 1) == 0) & (b >= 2) & nst.notna().to_numpy()
     if not m.any():
         return None
+    # 12-02 사용자 — 1루가 찬 상태는 '말 9회 이후 동점 1·3루' 칸만 후보(끝내기 주자가 3루일 때 만루를 만드는 작전 — 다섯 시즌 81타석 중 17번).
+    #   이 칸은 위 배율 모형과 따로 실측 비율 하나(`ibb_rule` 의 "q13"). 2-0 · 3-0 · 3-1 고의4구는 이미 볼넷(`SS.IBB_AS_BB`)이라 안 셈
+    c13 = (b == 5)      # 무사 · 1사 · 2사 모두(한 칸 — 사용자 답 '이 칸만')
+    c13 = c13 & (x.inning.to_numpy() >= 9) & x.is_home_bat.to_numpy().astype(bool) & (diff == 0) & nst.notna().to_numpy()
+    n13 = (float((x.oc == "IBB").to_numpy()[c13].sum()), int(c13.sum()))
     s0 = s0[m]; b = b[m]
     inn = x.inning.to_numpy()[m]; df = diff[m]
     th = x.throws.to_numpy()[m]
@@ -675,7 +810,8 @@ def ibb_feats(hist):
             "tc": np.array([inn_class(int(i)) * 7 + diff_class(int(d)) for i, d in zip(inn, df)]),
             "gc": np.array([gap_class(v) for v in (st.to_numpy()[m] - nst.to_numpy()[m])]),
             "pc": adv(x.bhand.to_numpy()[m]) * 2 + adv(nbh.to_numpy()[m]),
-            "wo": np.where((inn >= 9) & x.is_home_bat.to_numpy()[m].astype(bool) & (df == 0), np.where((b & 4) > 0, 2, 1), 0)}
+            "wo": np.where((inn >= 9) & x.is_home_bat.to_numpy()[m].astype(bool) & (df == 0), np.where((b & 4) > 0, 2, 1), 0),
+            "c13": n13}
 
 
 def ibb_rule(hist, V=None, k=IBB_K, feats=None):
@@ -692,6 +828,8 @@ def ibb_rule(hist, V=None, k=IBB_K, feats=None):
     q = {int(s): (0.0 if s // 8 == 0 else float(v)) for s, v in q.items()}          # 무사는 0(5시즌 4,573타석 중 13번)
     base = np.array([q[int(s)] for s in s0])
     out = {"q": q}
+    n13 = f.get("c13", (0.0, 0))
+    out["q13"] = n13[0] / n13[1] if n13[1] else 0.0          # 12-02 사용자 — 말 9회 이후 동점 1·3루 칸의 실측 비율(`ibb_feats`)
     facs = (("time", f["tc"], 42), ("gap", f["gc"], len(IBB_GAP) + 1), ("plat", f["pc"], 4), ("wo", f["wo"], 3))
     M = {name: np.ones(n) for name, _, n in facs}
     for _ in range(IBB_PASS):                               # 요인을 돌아가며 다시 맞춤(겹치는 몫이 한 요인에 몰리지 않게)
@@ -713,6 +851,8 @@ def ibb_rule(hist, V=None, k=IBB_K, feats=None):
 
 def ibb_prob(R, s, inn, lead, sb_, snb, adv_b, adv_nb, wo):
     """고의4구 규칙 확률 — R = `ibb_rule`, s 상태 · inn 이닝 · lead 공격 팀 점수 차 · sb_/snb 타자 · 다음 타자 세기 · adv_* 투수 손에 유리한가(0/1) · wo 끝내기 칸(0 · 1 주자 2루 · 2 주자 3루)."""
+    if s % 8 == 5:                                          # 12-02 사용자 — 1루가 찬 상태는 '말 9회 이후 동점 1·3루'(wo > 0 = 끝내기 주자가 나가 있는 동점) 칸만, 그 칸 실측 비율 그대로
+        return float(R.get("q13", 0.0)) if wo > 0 else 0.0
     q = R["q"].get(s, 0.0)
     if q <= 0:
         return 0.0
@@ -794,8 +934,8 @@ def _run2(PA, OPS, SEA, S, date, gidp=None):
     if c.get("PINCH_RUN"):
         db = (getattr(SEA, "day_bat", None) or {}).get(str(date))
         if db:
-            pr = dict(PRN.load(), roster=db)
-            G = SG.by_date(PA, OPS, date)                    # 11-27 사용자 — 발 묶음은 그 주 전날까지의 기록으로(묶음 표 CSV 에는 뒤 날짜가 들어 있음). 대주자 확률표 · 횟수표는 고정 표 그대로
+            pr = dict(PRN.load(season), roster=db)          # 12-01 사용자 — 그 시즌 전까지의 기록으로 만든 표(시즌 줄이 없으면 멈춤)
+            G = SG.by_date(PA, OPS, date)                    # 11-27 사용자 — 발 묶음은 그 주 전날까지의 기록으로(묶음 표 CSV 에는 뒤 날짜가 들어 있음). 대주자 확률표 · 횟수표는 그 시즌 전까지의 표(12-01)
             for cc, n_ in pr["who"].items():                 # 대주자 전문 선수(기회가 적어 묶음이 없음, 대주자 5번 이상)는 묶음 8
                 if n_ >= 5 and cc not in G:
                     G[cc] = 8
@@ -907,10 +1047,12 @@ def _run2(PA, OPS, SEA, S, date, gidp=None):
 
 
 def pitch_own(PA, season, date):
-    """투수 본인의 타석당 투구 수(전년도 + 그 시즌 전날까지, 표본 수 제한 없음)."""
+    """투수 본인의 타석당 투구 수(전년도 + 그 시즌 전날까지, 표본 수 제한 없음) — **옛 표본 길**(5번 옛 운용 규칙 비교 전용, `SS.pitch_lists` 설명).
+    11-30 — 표본 = 끝낸 투수가 그 타석에서 던진 공(끝투수투구), 제외 줄(경기째 · 등판전부 · 투구수만)은 뺌."""
+    PA = SS.mat_pitch(PA)
     sn = PA.season.astype(int)
     x = PA[(sn >= int(season) - 1) & (sn <= int(season)) & ((PA.season != season) | (PA.game_date < str(date)))]   # 11-26 — 위쪽 끝(그 시즌까지): 예전엔 뒤 시즌이 전부 들어갔음
-    t = x.투구.to_numpy()
+    t = x["끝투수투구"].to_numpy()
     return {int(k): t[v] for k, v in x.groupby("pitcher_code").indices.items()}
 
 

@@ -10,7 +10,7 @@
 
 import numpy as np
 
-from _4_season_sim import OUTS, IDX, NO
+from _4_season_sim import OUTS, IDX, NO, PIT_KEY      # 12-02 — PIT_KEY = 기록 투수(`_4_season_sim` 과 같은 규칙)
 
 
 def _rates(x):
@@ -38,7 +38,7 @@ def vectors(prior, cur, k_bat, k_pit, k_blend, k_blend_pit=None, min_prior=0, k_
     Lp = _rates(prior) if len(prior) else _rates(cur)
     out = {"league": Lp}
     kbp = k_blend if k_blend_pit is None else k_blend_pit
-    for who, key, kk, kbl in (("bat", "batter_code", k_bat, k_blend), ("pit", "pitcher_code", k_pit, kbp)):
+    for who, key, kk, kbl in (("bat", "batter_code", k_bat, k_blend), ("pit", PIT_KEY, k_pit, kbp)):      # 12-02 사용자 — 투수 결과는 기록 투수
         cp, cc = _counts(prior, key), _counts(cur, key)
         res = {}
         codes = set(cp) | set(cc)
@@ -105,10 +105,10 @@ def relief_vectors(prior, cur, prior2, pit, rule=None):
     src = prior if len(prior) else cur
     T = _rates(src[~src.pitcher_role.eq("선발")])
     role = _main_role(prior, cur, prior2 if (prior2 is not None and len(prior2) and w2) else None)
-    cp, cc = _counts(prior, "pitcher_code"), _counts(cur, "pitcher_code")
+    cp, cc = _counts(prior, PIT_KEY), _counts(cur, PIT_KEY)        # 12-02 — 기록 투수(주 역할은 위에서 던진 투수 흐름 그대로)
     if prior2 is not None and len(prior2) and w2:
         cp = dict(cp)
-        for code, c2 in _counts(prior2, "pitcher_code").items():
+        for code, c2 in _counts(prior2, PIT_KEY).items():
             cp[code] = cp[code] + w2 * c2 if code in cp else w2 * c2
     out = dict(pit)
     for code in set(cp) | set(cc):

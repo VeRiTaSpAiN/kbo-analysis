@@ -85,17 +85,23 @@ class PostSeason(SS.Season):
     def __init__(self, pa, season, cfg, pa_reg=None):
         prior = str(int(season) - 1)
         self.pa, self.season, self.prior_season, self.cfg = pa, season, prior, cfg
-        self.prior = pa[pa.season == prior]
+        # 11-30 사용자 — 배우는 재료(`SS.mat` — `엔진제외_범위` 경기째 · 등판전부 줄 뺌)와 흐름용(실제 있었던 일 — 구원 등판 횟수 · 그날 나온 선수 · 주 역할 · 손 표)을 나눔.
+        #   self.pa 는 흐름용 그대로(경기 목록 · 출전 · 라인업). 새 칸이 없는 옛 타석표면 멈춤(`SS.mat`).
+        pm = SS.mat(pa)
+        reg_m = SS.mat(pa_reg) if pa_reg is not None else None
+        self.prior = pm[pm.season == prior]
+        self.prior_f = pa[pa.season == prior]
         # 전전년도 정규시즌(10-17 — 구원 규칙 PIT_RELIEF 의 W2 에만). pa(post_pa)에는 넣지 않음(출전 · 라인업 계산에 섞이지 않게)
-        self.prior2 = pa_reg[pa_reg.season == str(int(season) - 2)] if pa_reg is not None else pa.iloc[:0]
+        self.prior2 = reg_m[reg_m.season == str(int(season) - 2)] if pa_reg is not None else pa.iloc[:0]
+        self.prior2_f = pa_reg[pa_reg.season == str(int(season) - 2)] if pa_reg is not None else pa.iloc[:0]
         # 2 · 3 · 4년 전 정규시즌(11-16 — VEC_RULE '3번' 의 감쇠 규칙용, 있는 만큼). pa(post_pa)에는 넣지 않음
-        self.prior_more = ([x for x in (pa_reg[pa_reg.season == str(int(season) - k)] for k in (2, 3, 4)) if len(x)]
+        self.prior_more = ([x for x in (reg_m[reg_m.season == str(int(season) - k)] for k in (2, 3, 4)) if len(x)]
                            if pa_reg is not None else [])
-        base = pa[pa.season == season]
+        base = pm[pm.season == season]
         self.T = SS.transitions(base, cfg["ERRORS_AS_OUTS"])
         self.q = SS.ibb_rates(base)
-        self.pull = SS.pull_table(base)
-        self.E = SS.env(pa[pa.season.isin([str(int(season) - i) for i in range(cfg["ENV_YEARS"])])])
+        self.pull = SS.pull_table(pa[pa.season == season])   # 강판 표는 안에서 거름(투구수만까지)
+        self.E = SS.env(pm[pm.season.isin([str(int(season) - i) for i in range(cfg["ENV_YEARS"])])])
         self.hb, self.hp = SS.hands(pa[pa.season.isin([prior, season, season + "P"])])
         self.hb0 = dict(self.hb)                             # 11-26 — "S" 로 바꾸기 전 손 표(A1 임시 처리가 씀)
         self.names = SS.names(pa)
@@ -116,18 +122,19 @@ class PostSeason(SS.Season):
     def state(self, date):
         """date 전날까지 — `SS.Season.state` 와 같고 선수 벡터만 포스트시즌 전용(`_4_ps_vectors`, 10-16 분리)."""
         c = self.cfg
-        cur = self.pa[(self.pa.season == self.season) & (self.pa.game_date < date)]
+        cur_f = self.pa[(self.pa.season == self.season) & (self.pa.game_date < date)]      # 흐름용
+        cur = SS.mat(cur_f)                                  # 11-30 — 배우는 재료
         if c.get("VEC_RULE") == "3번":
-            return self._state3(date, cur)
+            return self._state3(date, cur, cur_f)
         V = PSV.vectors(self.prior, cur, c["K_BAT"], c["K_PIT"], c["K_BLEND"], c.get("K_BLEND_PIT"),
                         c.get("MIN_PRIOR_PA", 0), c.get("K_NEW"), c.get("MIN_CUR_PA", 0),
                         c.get("BAT_NEW_START"), SS.day_batters(self.pa, date) if c.get("BAT_NEW_START") else ())
         if c.get("PIT_RELIEF"):                      # 10-17 — 구원만 포스트시즌 구원 규칙(`_4_ps_vectors.relief_vectors`)
             V["pit"] = PSV.relief_vectors(self.prior, cur, self.prior2, V["pit"], c["PIT_RELIEF"])
-        return {"cur": cur, "V": self._side_keys(V, date), "H": SS.h2h(self.prior, cur), "pl": SS.pitch_lists(self.prior, cur),
-                "freq": SS.relief_freq(self.prior, cur)}
+        return {"cur": cur, "V": self._side_keys(V, date), "H": SS.h2h(self.prior, cur), "pl": SS.pitch_lists(self.prior_f, cur_f),
+                "freq": SS.relief_freq(self.prior_f, cur_f)}
 
-    def _state3(self, date, cur):
+    def _state3(self, date, cur, cur_f):
         """11-16 사용자 — 선수 벡터를 3번 정규시즌 엔진과 같은 규칙으로(타자 · 투수 감쇠 + 항목별 세기, `_4_season_sim.vectors` ·
         `_4_season_pit.pit_vectors`). 시험(5번 2부 — 2022 ~ 26 포스트시즌 5,661타석, 그해 정규시즌만으로 예측한 로그 손실):
         지금 포스트시즌 규칙보다 −31.9 ± 6.8(5시즌 모두 같은 쪽 · 선발 상대 −21.2 · 구원 상대 −10.7). 세기는 3번 값 그대로(±1 SE 안).
@@ -144,9 +151,10 @@ class PostSeason(SS.Season):
                                       w2=c.get("PIT_W2", 0.0), first_start=c.get("PIT_FIRST_START"),
                                       extra=SP.day_pitchers(self.pa, date) if c.get("PIT_FIRST_START") else None,
                                       rule=c.get("PIT_RULE"), lam=c.get("PIT_LAM", 0.65), k_item=c.get("PIT_K_ITEM"),
-                                      k_base=c.get("PIT_K_DECAY", 300), prior_more=self.prior_more)
-        return {"cur": cur, "V": self._side_keys(V, date), "H": SS.h2h(self.prior, cur), "pl": SS.pitch_lists(self.prior, cur),
-                "freq": SS.relief_freq(self.prior, cur)}
+                                      k_base=c.get("PIT_K_DECAY", 300), prior_more=self.prior_more,
+                                      role_src=(self.prior_f, cur_f, self.prior2_f))      # 11-30 — 주 역할은 흐름
+        return {"cur": cur, "V": self._side_keys(V, date), "H": SS.h2h(self.prior, cur), "pl": SS.pitch_lists(self.prior_f, cur_f),
+                "freq": SS.relief_freq(self.prior_f, cur_f)}
 
 
 def post_pa(pa_reg, pa_post, season):

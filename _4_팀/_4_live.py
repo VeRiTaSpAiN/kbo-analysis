@@ -75,15 +75,22 @@ def build_entry(ENTRY, pa, seasons, teams):
 
 
 # ============================================================ 2. 라인업 · 로테이션 · 불펜
-def last_game(pa, team, season):
+def cut_before(pa, before):
+    """그 날짜 **전** 타석만(12-01 사용자 — 아래 함수들이 표 전체에서 '마지막 경기'를 찾던 것을 날짜 전으로). before 가 None 이면 표 그대로(지금까지와 같음)."""
+    return pa if before is None else pa[pa.game_date < str(before)[:10]]
+
+
+def last_game(pa, team, season, before=None):
+    pa = cut_before(pa, before)
     x = pa[(pa.season == season) & ((pa.bat_team == team) | (pa.field_team == team))]
     if not len(x):
         return None
     return x.sort_values(["game_date", "game_id"]).game_id.iloc[-1]
 
 
-def slot_most(pa, team, season, allowed=None):
-    """그 시즌 그 팀 타순 자리별 최다 선발(allowed 안에서, 겹치지 않게) — 빈 자리는 선발 많은 남은 선수."""
+def slot_most(pa, team, season, allowed=None, before=None):
+    """그 시즌 그 팀 타순 자리별 최다 선발(allowed 안에서, 겹치지 않게) — 빈 자리는 선발 많은 남은 선수. before = 그 날짜 전 타석만(12-01)."""
+    pa = cut_before(pa, before)
     x = pa[(pa.season == season) & (pa.bat_team == team)].sort_values(["game_id", "pa_no"])
     st = x.groupby(["game_id", "bat_order"]).batter_code.first().reset_index()
     if allowed is not None:
@@ -101,8 +108,10 @@ def slot_most(pa, team, season, allowed=None):
     return [slot.get(o) for o in range(1, 10)]
 
 
-def predict_lineup(pa, team, season, prior, allowed=None):
-    """그 시즌 경기가 있으면 직전 경기 라인업(엔트리에 없는 선수는 그 자리 시즌 최다로 바꿈), 없으면 전년도 시즌 자리별 최다."""
+def predict_lineup(pa, team, season, prior, allowed=None, before=None):
+    """그 시즌 경기가 있으면 직전 경기 라인업(엔트리에 없는 선수는 그 자리 시즌 최다로 바꿈), 없으면 전년도 시즌 자리별 최다.
+    before(12-01 사용자) = 그 날짜 전 타석만 봄(지난 시즌을 날짜별로 다시 굴릴 때 뒤 날짜 경기가 '직전 경기'가 되지 않게). None 이면 표 전체(지금까지와 같음)."""
+    pa = cut_before(pa, before)
     g = last_game(pa, team, season)
     if g is None:
         return slot_most(pa, team, prior, allowed), "전년도 자리별 최다"
@@ -120,16 +129,17 @@ def predict_lineup(pa, team, season, prior, allowed=None):
     return lu, "직전 경기"
 
 
-def rotation(pa, team, seasons, n=5, allowed=None, given=None, ent=None, temp=None):
+def rotation(pa, team, seasons, n=5, allowed=None, given=None, ent=None, temp=None, before=None):
     """그 팀 선발 순서(다음 선발 = 맨 앞) — 늘 n(5)명이 되게 채움(10-24 사용자: 5인 로테이션, 같은 선발은 5경기마다).
     ① given(코드 목록, 설정 `ROTATION`)이 있으면 그 순서 먼저.
     ①-2 (11-29 사용자) 그 팀의 그 시즌 기록이 없을 때(개막 전)만 — 엔트리에 있는 임시선수코드_2027.csv 의 역할 '선발' 새 선수(temp `_csv`), 파일(엔트리) 순서대로.
     ② 그 팀의 그 시즌(seasons[0]) 선발 기록이 있으면: 최근 n 명(오래전에 던진 사람부터) — 엔트리(allowed)에 있는 투수만, 모자라면 엔트리 안에서 그 시즌 선발 등판이 많은 순(예전과 같음).
        그 시즌 선발 기록이 없으면(개막 전 — 11-29 사용자): 전년도(다음 시즌) 정규시즌 선발 등판 많은 순, 같으면 마지막 선발 등판이 늦은 쪽 먼저(엔트리 안).
-    ③ 엔트리에 있는 기록 없는 새 선발 — temp(`_4_live_ind.Temp`, 7번 임시 선수)의 역할이 '선발'인 투수(NEW_PLAYERS 역할, 안 적으면 외국인 · 아시아쿼터).
+    ③ 엔트리에 있는 기록 없는 새 선발 — temp(`_4_live_ind.Temp`, 7번 임시 선수)의 역할이 '선발'인 투수(NEW_PLAYERS 역할, 안 적으면 외국인만 선발 — 아시아쿼터 · 국내 · 신인은 역할 모름이라 자동 순서에 안 넣음, 12-01 사용자).
     ④ 그래도 모자라면 엔트리 밖 국내 투수: 올해(seasons[0]) 그 팀 최근 30경기 안 선발(등판 날만 등록되는 5선발 등) → 전년도(seasons[1]) 그 팀 마지막 30경기 안 선발
        (시즌 중 방출된 투수는 빠짐), 그 30경기 안 선발 많이 한 순(같으면 최근 순). 외국인 · 아시아쿼터는 명단 밖이면 채우지 않음(팀에 있으면 보통 1군 — 10-24 사용자),
        올해 다른 팀 명단(ent 의 다른 팀 투수)에 있거나 올해 마지막 등판이 다른 팀인 투수도 뺌."""
+    pa = cut_before(pa, before)                               # 12-01 사용자 — before = 그 날짜 전 타석만(None 이면 표 전체 — 지금까지와 같음)
     out = [int(c) if c is not None else None for c in given] if given else []      # None = 이름을 못 찾은 투수(그 경기는 예상에서 빠짐)
     ok = (lambda c: True) if not allowed else (lambda c: c in set(allowed))
     opening = not seasons or not len(pa[(pa.season == seasons[0]) & (pa.field_team == team)])   # 11-29 — 그 팀의 그 시즌 기록이 없음(개막 전)

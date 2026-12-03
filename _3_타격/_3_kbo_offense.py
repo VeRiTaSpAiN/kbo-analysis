@@ -116,6 +116,7 @@ def classify(core, paren=""):
 from _1_outcomes import (is_gidp as _is_gidp_rule, is_iphr as _is_iphr,
                          sh_fc_is_ab as _sh_fc_is_ab)
 import _1_rule915 as _r915
+import _1_team as _tm           # 12-02 — 타석표에 옛 구단 이름(키움)이 남아 있으면 멈춤
 import _1_namecheck as _nc         # 11-25 — 선수 표의 이름 라벨(동명이인만 코드 뒷자리 — 투수 표와 같은 함수)
 import _4_adjusted as _adj        # 11-22 — 율 반올림은 `_4_adjusted.kbo_rate` 하나로(9.21[주] · 분수 그대로)
 
@@ -245,6 +246,8 @@ def pa_table(d, verbose=True):
     miss = [c for c in need if c not in d.columns]
     if miss:
         raise KeyError(f"컬럼 없음: {miss}")
+    for c in ("bat_team", "field_team"):                  # 12-02 — 구단 이름이 바뀐 뒤(키움 → 히어로즈) 옛 타석표를 읽으면 그 팀만 조용히 0건이 됨 → 멈춤
+        _tm.must_clean(d[c], f"타석표 {c}")
 
     # 규칙 9.15(b) — 2스트라이크 후 들어온 대타의 삼진은 앞 타자 기록입니다.
     # 원본이 교체 시점에 블록을 쪼개므로 그냥 두면 대타에게 붙습니다(3시즌 7건).

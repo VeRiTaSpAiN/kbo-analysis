@@ -53,7 +53,7 @@ PLATE_HALF = 0.708      # 홈플레이트 반폭(피트)
 # ============================================================ 1. 개인 좌우
 def _who(who):
     """who = 개인 좌우를 재는 쪽. 반환 (그 선수 열, 상대 손 열, 9번에서 그 선수 배율 θ 를 재는 role)."""
-    return ("pitcher_code", "bhand", "타자") if who == "투수" else ("batter_code", "phand", "투수")
+    return ("rec_pitcher_code", "bhand", "타자") if who == "투수" else ("batter_code", "phand", "투수")      # 12-02 사용자 — 투수 몫은 기록 투수(9 · 11번 모형과 같게)
 
 
 def _yrdata(pa, season, PF):
@@ -397,9 +397,16 @@ _KO9 = {"GO": "땅볼", "K": "삼진", "BB": "볼넷", "HBP": "사구", "1B": "1
 
 
 def _cols(who):
-    """who = 카드 주인. (선수 코드 열, 이름 열, 팀 열, 상대 손 열(타석표), 상대 손 열(투구표))."""
-    return ("pitcher_code", "pitcher_name", "field_team", "bhand", "bhand") if who == "투수" else \
+    """who = 카드 주인. (선수 코드 열, 이름 열, 팀 열, 상대 손 열(타석표), 상대 손 열(투구표)) — 앞 셋은 **타석표** 열.
+    12-02 사용자 — 투수의 타석표 집계(카드 ① 기록 · 이름 → 코드 · 마지막 팀)는 기록 투수(`rec_pitcher_code`, 규칙 9.16⒣ — `_who` · 9 · 11번 모형과 같게).
+    투구표(공 하나씩 — 구종 · 코스)는 그 공을 실제로 던진 투수라 `_pt_col` 을 따로 씀."""
+    return ("rec_pitcher_code", "rec_pitcher_name", "field_team", "bhand", "bhand") if who == "투수" else \
            ("batter_code", "batter_name", "bat_team", "phand", "phand")
+
+
+def _pt_col(who):
+    """투구표의 선수 코드 열 — 투수는 던진 투수(`pitcher_code`, 투구표에는 기록 투수 칸이 없음)."""
+    return "pitcher_code" if who == "투수" else "batter_code"
 
 
 def find_codes(pa, season, names, who, team=None):
@@ -415,7 +422,7 @@ def find_codes(pa, season, names, who, team=None):
         h = g[g[nm] == base]
         if "(" in n:                                                   # '김민석(3554)' — 코드 뒷자리
             tail = n.split("(")[1].rstrip(")")
-            h = h[h[col].astype(str).str.endswith(tail)]
+            h = h[h[col].astype("int64").astype(str).str.endswith(tail)]      # 12-02 — 기록 투수 칸은 실수(float)라 그대로 글자로 바꾸면 '12345.0'
         if not len(h):
             miss.append(n)
             continue
@@ -428,7 +435,7 @@ def find_codes(pa, season, names, who, team=None):
 def guess_role(pa, season, name):
     """이름만으로 투수인지 타자인지 — 그 시즌 투수 타석 수와 타자 타석 수 중 많은 쪽."""
     x = pa[pa.season == season]
-    np_ = (x.pitcher_name == name.split("(")[0]).sum(); nb = (x.batter_name == name.split("(")[0]).sum()
+    np_ = (x.rec_pitcher_name == name.split("(")[0]).sum(); nb = (x.batter_name == name.split("(")[0]).sum()      # 12-02 사용자 — 투수 타석 수는 기록 투수로
     return "투수" if np_ >= nb else "타자"
 
 
@@ -498,7 +505,7 @@ def hand_label(who, h):
 
 def pitch_mix(pt, who, codes):
     """상대 손별 구종 비율(%) — 행 (선수, 상대손), 열 구종 + 투구 수."""
-    col, _, _, _, hcol = _cols(who)
+    col, hcol = _pt_col(who), _cols(who)[4]
     x = pt[pt[col].isin(codes)]
     if not len(x):
         return pd.DataFrame()
@@ -513,7 +520,7 @@ def pitch_mix(pt, who, codes):
 
 def pitch_results(pt, who, codes, min_share=5.0):
     """상대 손별 × 구종 결과 — 투구 · 비율 · 스윙% · 헛스윙/스윙% · 인플레이 안타율 · 장타율 · 100구당 안타 · 홈런(그 손 상대 비율 min_share % 이상 구종만)."""
-    col, _, _, _, hcol = _cols(who)
+    col, hcol = _pt_col(who), _cols(who)[4]
     x = pt[pt[col].isin(codes)]
     if not len(x):
         return pd.DataFrame()
@@ -526,7 +533,7 @@ def pitch_results(pt, who, codes, min_share=5.0):
 
 def loc_mix(pt, who, codes, slider_types=("슬라이더", "스위퍼")):
     """상대 손별 코스 9칸 비율(%) + 몰림 비율(한가운데 + 가운데 높게, 전체 구종) + 같은 손 슬라이더류 몰림 비율."""
-    col, _, _, _, hcol = _cols(who)
+    col, hcol = _pt_col(who), _cols(who)[4]
     x = pt[pt[col].isin(codes)]
     if not len(x):
         return pd.DataFrame()

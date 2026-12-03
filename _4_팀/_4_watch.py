@@ -402,7 +402,7 @@ def watch_class(base):
 def make_sim(cls, SEA, S, seed, RR, X=None, stadium=None, model=None, pinfo=None):
     """`_4_pen_pick.make_sim` · `_4_season_run.make_sim` 과 같은 재료로 `cls`(= `watch_class(…)`)."""
     c = SEA.cfg
-    kw = dict(max_inn=c["MAX_INN"], seed=seed, RR=RR, X=X, stadium=stadium)
+    kw = dict(max_inn=c["MAX_INN"], seed=seed, RR=RR, X=X, stadium=stadium, old_pitch=c.get("OLD_PITCH"))      # 11-30 — 옛 표본 길은 설정 OLD_PITCH 를 켠 엔진만(아니면 `_pitches` 가 멈춤)
     import _4_pen_pick as PP
     if issubclass(cls, PP.PickSim):
         kw.update(model=model, pinfo=pinfo)
@@ -1076,7 +1076,7 @@ class Replay:
             # 실제 타석
             last_p[ft.team] = p_now
             sp_ = pst.setdefault(p_now, {"pc": 0, "gr": 0, "bf": 0, "team": ft.team})
-            sp_["pc"] += int(row.투구 or 0) if pd.notna(row.투구) else 0
+            sp_["pc"] = int(row.시작투구 + row.끝투수투구 + row.도중투구)      # 11-30 — 이 타석 뒤 그 투수의 투구 수(등판 마지막 줄 = 기록판)
             sp_["gr"] += int(row.runs or 0) if pd.notna(row.runs) else 0
             sp_["bf"] += 1
             sc[k] += int(row.runs) if pd.notna(row.runs) else 0

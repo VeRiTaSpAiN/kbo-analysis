@@ -34,12 +34,12 @@ def fit(SEA_list, pa_post_list):
     from scipy.optimize import brentq
     lo, y, cell = [], [], []
     for SEA, pp in zip(SEA_list, pa_post_list):
-        pp = pp[pp.game_id.map(SC.is_ps)]
+        pp = SS.mat_pitch(pp[pp.game_id.map(SC.is_ps)])      # 11-30 — 제외 줄(경기째 · 등판전부 · 투구수만)은 강판 재료에서 뺌
         x = pp[pp.교체.notna() & pp.pitcher_role.eq("선발")]
         for r in x.itertuples():
             rr = r.runs if r.runs == r.runs else 0
             gr = int(r.경기실점 + rr); ir = int(min(r.이닝실점 + rr, 4))
-            v = SS.pull_v(SEA.pull, "선발", r.시작투구 + r.투구, gr, ir, int(r.이닝끝))[0]      # 11-26 — 엔진과 같은 표 읽기
+            v = SS.pull_v(SEA.pull, "선발", r.시작투구 + r.끝투수투구 + r.도중투구, gr, ir, int(r.이닝끝))[0]      # 11-26 — 엔진과 같은 표 읽기
             v = min(max(v, 1e-4), 1 - 1e-4)
             lo.append(np.log(v / (1 - v))); y.append(int(r.교체))
             s1 = int(r.s1) if r.s1 == r.s1 else SS.OVER

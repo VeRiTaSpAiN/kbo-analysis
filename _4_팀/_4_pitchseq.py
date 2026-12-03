@@ -32,10 +32,17 @@ _CLS = {"K": "K", "K1B": "K", "BB": "BB", "HBP": "HBP"}
 
 def rows(raw, pa):
     """공 한 줄 표 — (game_id, pa_no, season, game_date, batter_code, pitcher_code, b, s, cat). 타석 결과(oc)가 없는 타석 · 고의4구는 뺌.
-    마지막 공의 칸은 타석 결과로 정함(삼진인데 파울로 적힌 공 = 파울팁 · 번트 파울 → 헛스윙, 볼넷 → 볼, 사구 → H, 인플레이 → X)."""
-    p = pa[["game_id", "pa_no", "oc", "season", "game_date", "batter_code", "pitcher_code"]]
+    마지막 공의 칸은 타석 결과로 정함(삼진인데 파울로 적힌 공 = 파울팁 · 번트 파울 → 헛스윙, 볼넷 → 볼, 사구 → H, 인플레이 → X).
+    11-30 사용자 — 타석표의 `엔진제외_범위` 가 경기째 · 등판전부인 타석의 공은 뺌(배우는 재료 `_4_season_sim.mat` 과 같은 기준 — 칸이 없는 옛 타석표면 멈춤).
+    12-01 사용자 — '투구수만' 타석의 공은 넣음(헤드샷 퇴장 전까지 실제로 던진 공 · 헤드샷 타석의 공 포함 — 이 표는 공 하나의 결과 성향을 배우는 재료).
+      '투구수만' 줄을 빼는 곳은 강판 시점을 배우는 쪽(`_4_season_sim.mat_pitch` — 강판 표 · 팀 강판 · 투수별 강판 · 강판 이닝)뿐. 저장 열쇠에 `_4_ver.exc_stamp()` 를 넣을 것."""
+    if "엔진제외_범위" not in pa.columns:
+        raise KeyError("타석표에 '엔진제외_범위' 칸이 없습니다 — 11-30 뒤의 `_4_season_sim.pa_table` 로 다시 만든 타석표가 필요합니다")
+    pa = pa[~pa["엔진제외_범위"].isin(("경기째", "등판전부"))]
+    p = pa[["game_id", "pa_no", "oc", "season", "game_date", "batter_code", "pitcher_code", "IBB볼넷"]]
     d = raw[["game_id", "pa_no", "pitch_seq", "balls", "strikes", "pitch_result"]].merge(p, on=["game_id", "pa_no"], how="inner")
-    d = d[d.oc.notna() & (d.oc != "IBB")].sort_values(["game_id", "pa_no", "pitch_seq"])
+    d = d[d.oc.notna() & (d.oc != "IBB") & ~d["IBB볼넷"].astype(bool)]      # 12-02 검토 — 볼넷으로 센 2-0 · 3-0 · 3-1 고의4구도 뺌(마지막 공이 실제 볼이 아님)
+    d = d.sort_values(["game_id", "pa_no", "pitch_seq"])
     cls = d.oc.map(_CLS).fillna("BIP")
     last = ~d.duplicated(["game_id", "pa_no"], keep="last")
     cat = d.pitch_result.map(_RES)

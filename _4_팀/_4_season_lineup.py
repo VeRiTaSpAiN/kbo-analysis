@@ -249,7 +249,7 @@ def _need_side(SEA, V, codes):
     """멈춤 장치(11-27 사용자) — 스위치히터("S")가 있는데 날짜 재료에 'side' 칸(선 쪽 고정 표, `Season.state` 가 넣음) 자체가 없으면 멈춤.
     칸이 없으면 `SS.side_of` · `side_fixed` 가 조용히 '고정 없음'으로 넘어가 고정 기간이 빠짐. 칸은 있는데 비어 있으면(그 날짜에 고정된 선수 없음) 정상."""
     if "side" not in V:
-        sw = [b for b in codes if SEA.hb.get(b) == "S"]
+        sw = [b for b in codes if SS.hands_of(SEA, V)[0].get(b) == "S"]
         if sw:
             raise ValueError(f"날짜 재료 S['V'] 에 'side' 칸이 없습니다(스위치히터 {sw[:5]}) — `SEA.state(날짜)` 로 만든 재료를 넘겨야 선 쪽 고정 표를 봅니다")
 
@@ -280,11 +280,11 @@ def batter_vectors(SEA, S, codes, starter, pen, home_bat, s_share, team_fld, pen
 
     def mv(b, p):
         bv = V["bat"].get(b, (L,))[0]; pv = V["pit"].get(p, (L,))[0]
-        bh, ph = SS.side_of(SEA.hb, SEA.hp, V, b, p)          # 11-27 — 스위치히터: 선 쪽 고정 표 → 투수 반대쪽(엔진 `SS.bat_side` · `_4_league.starter_vectors` 와 같은 규칙)
+        bh, ph = SS.side_of(*SS.hands_of(SEA, V), V, b, p)          # 11-27 — 스위치히터: 선 쪽 고정 표 → 투수 반대쪽(엔진 `SS.bat_side` · `_4_league.starter_vectors` 와 같은 규칙)
         return SS.matchup(bv, pv, L, SEA.E["plat"].get((bh, ph), np.ones(NO)), homef, S["H"].get((b, p)), SEA.cfg["K_H2H"])
     out = {}
     for b in codes:
-        w = _pen_w(S, pen, team_fld, pen_w, SEA.hb.get(b, "R"), b)
+        w = _pen_w(S, pen, team_fld, pen_w, SS.hands_of(SEA, V)[0].get(b, "R"), b)      # 12-01 — 그 날짜 전 손 표
         vs = mv(b, starter) if starter else L
         vp = sum(wi * mv(b, p) for wi, p in zip(w, pen)) if len(pen) else L
         v = s_share * vs + (1 - s_share) * vp
@@ -352,7 +352,7 @@ def expected_lineup(LU, date, team_code, cands, season, prior, vec):
 
 
 # ============================================================ 5. 경기 하나
-TEAM_CODE = {"LG": "LG", "한화": "HH", "KIA": "HT", "두산": "OB", "롯데": "LT", "삼성": "SS", "SSG": "SK", "NC": "NC", "KT": "KT", "키움": "WO"}
+TEAM_CODE = {"LG": "LG", "한화": "HH", "KIA": "HT", "두산": "OB", "롯데": "LT", "삼성": "SS", "SSG": "SK", "NC": "NC", "KT": "KT", "히어로즈": "WO"}
 
 
 def one_game(SEA, row, entry, LU, M, top_k=3, min_pos=5, min_share=0.10):
@@ -369,7 +369,7 @@ def one_game(SEA, row, entry, LU, M, top_k=3, min_pos=5, min_share=0.10):
     mats = {c: player_matrix(v, M) for c, v in vec.items()}
     el = eligibility(LU, date, cands, min_pos, min_share)
     out = {"game_id": gid, "날짜": date, "상대": opp, "홈": my_home, "상대선발": side.starter,
-           "상대선발손": SEA.hp.get(side.starter, "R"), "후보": len(cands), "메모": list(note)}
+           "상대선발손": SS.hands_of(SEA, S["V"])[1].get(side.starter, "R"), "후보": len(cands), "메모": list(note)}
     a_runs, o_runs = (row.final_home_score, row.final_away_score) if my_home else (row.final_away_score, row.final_home_score)
     out["실제득점"] = int(a_runs)
     # 최적 — 조합 거르기 → 상위 top_k 9!
@@ -544,12 +544,12 @@ def batter_vectors_x(SEA, S, codes, starter, pen, home_bat, s_share, team_fld, X
 
     def mv(b, p):
         bv = V["bat"].get(b, (L,))[0]; pv = V["pit"].get(p, (L,))[0]
-        bh, ph = SS.side_of(SEA.hb, SEA.hp, V, b, p)          # 11-27 — 스위치히터: 선 쪽 고정 표 → 투수 반대쪽(`batter_vectors` 와 같음)
+        bh, ph = SS.side_of(*SS.hands_of(SEA, V), V, b, p)          # 11-27 — 스위치히터: 선 쪽 고정 표 → 투수 반대쪽(`batter_vectors` 와 같음)
         pl = SEA.E["plat"].get((bh, ph), np.ones(NO)) * X["plat"].get(("b", b, ph), 1.0) * X["plat"].get(("p", p, bh), 1.0)
         return SS.matchup(bv, pv, L, pl, pk, S["H"].get((b, p)), SEA.cfg["K_H2H"])
     out = {}
     for b in codes:
-        w = _pen_w(S, pen, team_fld, pen_w, SEA.hb.get(b, "R"), b)
+        w = _pen_w(S, pen, team_fld, pen_w, SS.hands_of(SEA, V)[0].get(b, "R"), b)      # 12-01 — 그 날짜 전 손 표
         vs = mv(b, starter) if starter else L
         vp = sum(wi * mv(b, p) for wi, p in zip(w, pen)) if len(pen) else L
         v = s_share * vs + (1 - s_share) * vp
@@ -618,7 +618,7 @@ def one_game_x(SEA, row, entry, LU, M, top_k, min_pos, min_share, RR, X, pen_w_o
     EX = LX.Exact(SEA, vec, RR, X)
     el = eligibility(LU, date, cands, min_pos, min_share)
     out = {"game_id": gid, "날짜": date, "상대": opp, "홈": my_home, "상대선발": side.starter,
-           "상대선발손": SEA.hp.get(side.starter, "R"), "후보": len(cands), "메모": list(note), "개인화": True}
+           "상대선발손": SS.hands_of(SEA, S["V"])[1].get(side.starter, "R"), "후보": len(cands), "메모": list(note), "개인화": True}
     a_runs, _ = (row.final_home_score, row.final_away_score) if my_home else (row.final_away_score, row.final_home_score)
     out["실제득점"] = int(a_runs)
 

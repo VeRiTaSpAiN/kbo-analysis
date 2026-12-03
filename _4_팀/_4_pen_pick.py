@@ -32,6 +32,7 @@ import pandas as pd
 
 import _4_season_sim as SS
 import _4_season_run as RS
+import _4_live as LV          # 12-01 — ① 경기 전날 굴림의 예상 라인업(`LV.predict_lineup`) — 맨 위에서 import(C:\\KBO\\CLAUDE.md 규칙 10)
 import _4_ver as VER          # 10-24 — 저장 키 판 번호(모듈 파일 전체 대신)
 
 ALPHA = 0.5
@@ -83,7 +84,11 @@ class Base:
     """PA(타석표, 여러 시즌) → 투수 등판 · 팀 경기 순서 · 날짜별 투구 · 접전 등판 기록."""
 
     def __init__(self, pa, switch=None):
+        SS.need_cols(pa, "불펜 고르기 재료(Base)")           # 11-30 — 새 칸이 없는 옛 타석표면 멈춤
         x = pa.sort_values(["game_id", "pa_no"])
+        # 11-30 사용자 — 손 표는 '그 시즌 이하' 타석으로(`hands_upto` — 예전엔 타석표 전체라 지난 시즌 계산에 뒤 시즌 타석이 들어갔음). 시즌별로 처음 쓸 때 만듦
+        self._hx = x[["season", "batter_code", "stance", "pitcher_code", "throws"]].assign(_y=x.season.astype(str).str[:4].astype(int), _d=x.game_date.astype(str).str[:10])      # 12-01 — _d = 날짜(`hp_of(시즌, 날짜)`)
+        self._hup = {}
         # 11-26 — switch = 명단 '양타' 선수. 11-27 사용자 — 시즌별 표 {선수: ((시즌, 손), …)}(`SS.switch_table`)를 받으면 타석의 시즌마다 그 시즌 명단의 손(`hb_of`).
         #   `hb` 는 예전 모양 그대로 둠(타석 기록 최빈값 + 어느 시즌이든 양타였던 선수 "S") — 시즌을 모르는 곳용. 코드 묶음을 받으면 예전처럼 전 시즌 "S".
         self.sw = dict(switch) if isinstance(switch, dict) else None
@@ -93,9 +98,10 @@ class Base:
         self._hbs = {}
         _lr = x[x.stance.isin(["L", "R"]) & x.batter_code.notna()]
         self.side_g = {(g, int(b)): s for (g, b), s in _lr.groupby(["game_id", "batter_code"]).stance.agg(lambda v: v.mode().iloc[0]).items()}   # 그 경기에서 실제로 선 쪽(지난 자료로 만드는 표용)
-        a = x.groupby(["game_id", "field_team", "pitcher_code"], sort=False).agg(
+        # 11-30 사용자 — 등판 투구 수 = 그 투수가 실제로 던진 공(등판 마지막 줄의 시작투구 + 끝투수투구 + 도중투구 = 기록판). 예전 `투구` 합은 타석 도중에 바뀐 타석의 앞 투수 공이 끝낸 투수에게 붙었음
+        a = x.assign(_pc=SS.pc_after(x)).groupby(["game_id", "field_team", "pitcher_code"], sort=False).agg(
             season=("season", "first"), date=("game_date", "first"), role=("pitcher_role", "first"),
-            pc=("투구", "sum"), first=("pa_no", "min")).reset_index()
+            pc=("_pc", "max"), first=("pa_no", "min")).reset_index()
         a["pitcher_code"] = a.pitcher_code.astype(int)
         a["d"] = pd.to_datetime(a.date)
         self.app = a
@@ -107,7 +113,12 @@ class Base:
         self.pcd = a.groupby(["pitcher_code", "d"]).pc.sum().to_dict()
         self.starts = {int(p): np.sort(g.d.values) for p, g in a[a.role == "선발"].groupby("pitcher_code")}
         # 구원 등판의 접전 여부(7회 이후 수비 팀 0 ~ 3점 리드)
+        # 11-30 사용자 — 배우는 쪽(모형 맞춤 · 상황별 등판 몫 · 리그 평균)은 `엔진제외_범위` 경기째 · 등판전부 등판을 뺌. 흐름(등판표 `app` · 날짜별 투구 · 선발 날짜 · 경기 순서)은 전부 남김
         ev = entries(x)
+        _ex = set(zip(*[x.loc[x[SS.EXC_COL].isin(SS._EXC_ROWS), c] for c in ("game_id", "pitcher_code")]))
+        _ex = {(g, int(p)) for g, p in _ex}
+        self.ev_all = ev
+        ev = ev[[(g, int(p)) not in _ex for g, p in zip(ev.game_id, ev.pitcher_code)]] if len(ev) else ev
         self.ev = ev
         r = ev[["pitcher_code", "season", "d", "cl"]].sort_values("d")
         self.cl = {}
@@ -126,15 +137,45 @@ class Base:
             self.c7[(int(p), s)] = (gg.d.values, np.cumsum(np.eye(7)[gg.c7.values.astype(int)], 0))
         self._3 = {}
 
+    def hands_upto(self, season):
+        """그 시즌 이하 타석 기록으로 만든 손 표 (타자 손, 투수 손) — 11-30 사용자(뒤 시즌 타석을 안 봄). 시즌 = '2026' · '2026P' 모두 앞 네 글자."""
+        s = int(str(season)[:4])
+        memo = self.__dict__.setdefault("_hup", {})
+        if s not in memo:
+            memo[s] = SS.hands(self._hx[self._hx["_y"] <= s])
+        return memo[s]
+
+    def hp_of(self, season, date=None):
+        """그 시즌 이하 타석 기록의 투수 손 표(11-30). 12-01 사용자 — date 를 주면 **그 날짜 전** 타석만의 최빈값(그 시즌의 뒤 날짜 타석을 안 봄).
+        그 날짜 전 타석이 없는 투수는 그 시즌 이하 표의 값 그대로(던지는 손은 명단 발표로 그때도 아는 정보 — 이 재료에는 명단 글자가 없어 표의 값으로 대신)."""
+        if date is None:
+            return self.hands_upto(season)[1]
+        s, d = int(str(season)[:4]), str(date)[:10]
+        memo = self.__dict__.setdefault("_hpd", {})
+        if (s, d) not in memo:
+            src = self.__dict__.setdefault("_hsrc", {})
+            if s not in src:
+                x = self._hx[self._hx["_y"] <= s]
+                t = pd.DataFrame({"code": x.pitcher_code.to_numpy(), "d": np.where(x["_y"].to_numpy() == s, x["_d"].to_numpy(), ""), "h": x.throws.to_numpy()}).dropna(subset=["code", "h"])
+                t["code"] = t.code.astype(int)
+                src[s] = {"b": t.iloc[:0].assign(n=0), "p": t.groupby(["code", "d", "h"], sort=True).size().rename("n").reset_index()}
+            hp = SS.hands_before(src[s], d)[1]
+            for c, h in self.hands_upto(s)[1].items():
+                hp.setdefault(c, h)
+            if len(memo) >= 400:
+                memo.pop(next(iter(memo)))
+            memo[(s, d)] = hp
+        return memo[(s, d)]
+
     def hb_of(self, season):
-        """그 시즌의 손 표 — 타석 기록 최빈값에 그 시즌 명단의 양타 표기를 얹음(11-27 사용자). 시즌별 표가 없으면(예전 방식) `hb` 그대로."""
+        """그 시즌의 손 표 — 그 시즌 이하 타석 기록 최빈값(11-30)에 그 시즌 명단의 양타 표기를 얹음(11-27 사용자). 시즌별 표가 없으면(예전 방식) `hb` 그대로."""
         sw = self.__dict__.get("sw")
         if sw is None:
             return self.hb
         s = int(str(season)[:4])
         memo = self.__dict__.setdefault("_hbs", {})
         if s not in memo:
-            h = dict(self.hb0)
+            h = dict(self.hands_upto(s)[0])
             h.update(SS.switch_at(sw, s))
             memo[s] = h
         return memo[s]
@@ -378,7 +419,7 @@ def _design(B, E, seasons, situ=True):
         inf = B.info(r.season, r.team, cands, gid=r.game_id)
         nl = ev_nl(B, r, fx)                                 # 11-27 — 그 시즌 명단의 손 · 그 날짜의 선 쪽 고정
         for p in cands:
-            X.append(feats(inf[p], B.hp.get(p, "R"), r.start, nl, r.c7 if situ == "역할7" else r.cl, situ)); y.append(int(p == r.pitcher_code)); grp.append(k)
+            X.append(feats(inf[p], B.hp_of(r.season, r.date).get(p, "R"), r.start, nl, r.c7 if situ == "역할7" else r.cl, situ)); y.append(int(p == r.pitcher_code)); grp.append(k)
             meta.append((r.game_id, r.team, p, r.season))
         k += 1
     return np.array(X), np.array(y), np.array(grp), pd.DataFrame(meta, columns=["game_id", "team", "pitcher_code", "season"])
@@ -472,7 +513,7 @@ def _fit_src():
 
 
 def _sim_src():
-    return _src(PickSim, make_sim, pen_side, feats, nL3, Base.info, Base.recent, Base.fatigue, Base.g_share, review_game, (SS.SWITCH_L,))      # 선 쪽 고정 표 지문은 이 열쇠를 쓰는 쪽의 `VER.code(…"_4_season_sim"…)` 에 붙음
+    return _src(PickSim, make_sim, pen_side, feats, nL3, Base.info, Base.recent, Base.fatigue, Base.g_share, review_game, (SS.SWITCH_L,))      # 선 쪽 고정 표는 경기 자료 지문의 그 경기 몫으로 들어감(12-01 `_4_ver.game_extra` — 예전엔 `VER.code` 가 표 전체 지문을 붙였음)
 
 
 def table_fp(pa, ros):
@@ -483,7 +524,7 @@ def table_fp(pa, ros):
 def key_of(pa, ros, seasons, situ, fp=None):
     h = hashlib.md5(_fit_src().encode())
     h.update(str((len(pa), int(pa.runs.fillna(0).sum()), len(ros), sorted(seasons), situ)).encode())
-    h.update(("선쪽고정" + VER.side_fix_stamp()).encode())             # 11-27 — 모형을 맞출 때 선 쪽 고정 표를 봄(`ev_nl`) → 표를 고치면 다시 맞춤
+    h.update(("선쪽고정" + VER.side_fix_span(seasons)).encode())      # 11-27 — 모형을 맞출 때 선 쪽 고정 표를 봄(`ev_nl`). 12-01 사용자 — 표 전체가 아니라 맞추는 시즌 범위와 겹치는 줄만(다른 해 줄을 고쳐도 다시 안 맞춤)
     h.update((table_fp(pa, ros) if fp is None else fp).encode())    # 11-26 K6 — 타석표 · 명단표 내용 지문(줄 수 · 득점 합이 같은 정정도 잡음). fp = 방금 `table_fp` 로 낸 값
     return h.hexdigest()[:16]
 
@@ -563,7 +604,7 @@ class PickSim(RS.RunSim):
 def make_sim(SEA, S, seed, RR, X=None, stadium=None, model=None, pinfo=None):
     c = SEA.cfg
     return PickSim(S["V"], S["H"], SEA.E, SEA.T, SEA.q, SEA.pull, S["pl"], SEA.hb, SEA.hp, c["K_H2H"],
-                   max_inn=c["MAX_INN"], seed=seed, RR=RR, X=X, stadium=stadium, model=model, pinfo=pinfo)
+                   max_inn=c["MAX_INN"], seed=seed, RR=RR, X=X, stadium=stadium, model=model, pinfo=pinfo, old_pitch=c.get("OLD_PITCH"))
 
 
 def pen_side(side, S, roster_p, B, season, gid=None, date=None, fatigue=True):
@@ -579,18 +620,32 @@ def tag_of(M):
     return "확률C" if M.situ == "역할7" else "확률B" if M.situ else "확률A"
 
 
+def pre_lineups(SEA, row, ent):
+    """① 경기 전날 — 두 팀 예상 라인업 {팀: 코드 9개}(12-01 사용자). 그 날짜 **전** 기록만: 그 시즌 직전 경기 라인업(그 명단에 없는 선수는 그 자리 시즌 최다로 바꿈),
+    그 시즌 경기가 아직 없으면 전년도 자리별 최다(`_4_live.predict_lineup(before=날짜)` — 7번이 다음 경기 라인업을 예상하는 규칙과 같음). 명단 = ent(① 은 그 팀 직전 경기 명단)."""
+    return {t: LV.predict_lineup(SEA.pa, t, SEA.season, SEA.prior_season, ent.get(t, {}).get("타자") or None, before=row.game_date)[0]
+            for t in (row.away_team, row.home_team)}
+
+
 def review_game(SEA, row, ent, n, RR_of, B, M, seed=0, X_of=None):
-    """`_4_live.review_game` 과 같고 경기 전 두 방식(불펜 반영 · 선발만)의 불펜이 그날 1군 명단 전원 + 확률 고르기."""
-    import _4_live as LV
+    """`_4_live.review_game` 과 같고 경기 전 두 방식(불펜 반영 · 선발만)의 불펜이 그날 1군 명단 전원 + 확률 고르기.
+    12-01 사용자 — 명단 단계:
+      설정 STAGE 없음(3번 5 · 7부): 경기 전 두 방식은 ② 당일 재료(`SS.pre_state` — 그날 교체로 실제로 나온 선수를 미리 알지 않음), 실제 운용(진단)은 ③ 재료 그대로.
+      설정 STAGE 1(① 경기 전날 — `SEA` 는 `_4_season_pit.staged(SEA, 1)`, ent 는 `Entries.staged(1)`): 예고 선발 + 예상 라인업(`pre_lineups`)으로 경기 전 두 방식만 굴림
+        (실제 운용 굴림은 ③ 재료가 필요해 여기에 없음 — 결과에 'actual' 칸이 없음)."""
     my = SEA.cfg["MY_TEAM"]
-    S = SEA.state(row.game_date)
+    stg = SS.stage_of(SEA.cfg)
+    S3 = SEA.state(row.game_date)
+    S = SS.pre_state(SEA, S3, row.game_date)                 # 경기 전 굴림용(②) — 대부분 날짜는 S3 그대로
     RR = RR_of(row.game_date)
-    X = X_of(row.game_date, S) if X_of else None
+    X3 = X_of(row.game_date, S3) if X_of else None
+    X = X3 if S is S3 else (X_of(row.game_date, S) if X_of else None)
     st = row.stadium if X_of else None
     out = {"game_id": row.game_id, "날짜": row.game_date, "원정": row.away_team, "홈": row.home_team, "구장": row.stadium,
            "실제_원정": int(row.final_away_score), "실제_홈": int(row.final_home_score), "메모": []}
-    a, na = SS.pregame_side(SEA, S, row.game_id, row.away_team, ent)
-    h, nh = SS.pregame_side(SEA, S, row.game_id, row.home_team, ent)
+    lus = pre_lineups(SEA, row, ent) if stg == 1 else {}
+    a, na = SS.pregame_side(SEA, S, row.game_id, row.away_team, ent, lineup=lus.get(row.away_team))
+    h, nh = SS.pregame_side(SEA, S, row.game_id, row.home_team, ent, lineup=lus.get(row.home_team))
     out["메모"] += na + nh
     pinfo = {sd.team: pen_side(sd, S, ent.get(sd.team, {}).get("투수", []), B, SEA.season, gid=row.game_id) for sd in (a, h)}
     for mode in ("bullpen", "starter"):
@@ -598,6 +653,16 @@ def review_game(SEA, row, ent, n, RR_of, B, M, seed=0, X_of=None):
         out[mode] = SS._pack(SEA, r, a, h, row, my)
         out[mode]["주루"] = r["run"]
         out[mode]["중앙값"] = LV._med_pack(r, a, h)
+    if stg == 1:                                             # ① — 경기 전 두 방식만. 실제 성적은 채점용으로 같이 둠
+        out["단계"] = 1
+        out["예상라인업"] = {t: list(sd.lineup) for t, sd in ((row.away_team, a), (row.home_team, h))}
+        B_, P_, inn = SS.actual_lines(SEA.pa, row.game_id)
+        out["실제_타자"], out["실제_투수"], out["실제_이닝"] = B_, P_, inn
+        return out
+    S, X = S3, X3                                            # 아래 실제 운용(진단)은 ③ 재료
+    if stg is not None:
+        S = SS.post_state(SEA, S3, row.game_date)
+        X = X3 if S is S3 else (X_of(row.game_date, S) if X_of else None)
     a2, na2 = SS.postgame_side(SEA, S, row.game_id, row.away_team)
     h2, nh2 = SS.postgame_side(SEA, S, row.game_id, row.home_team)
     out["메모"] += na2 + nh2
@@ -610,6 +675,12 @@ def review_game(SEA, row, ent, n, RR_of, B, M, seed=0, X_of=None):
     return out
 
 
+def _need_fp(fp, where):
+    """경기 자료 지문 없이(fp=None) 부르면 선 쪽 고정 표가 열쇠에 안 잡힘(12-01 — 예전엔 `VER.code` 가 표 전체 지문을 붙였음) → 고정 줄이 하나라도 있으면 멈춤."""
+    if fp is None and VER.side_fix():
+        raise ValueError(f"{where} — fp(경기 자료 지문 `VER.game_fp` + `IND.game_marks`)를 넘겨야 합니다(선쪽고정.csv 에 줄이 있는데 열쇠에 안 잡힘)")
+
+
 def _mkey(M):
     return SS.key(tuple(np.round(M.beta, 6)), M.situ, N_RECENT, ALPHA, K_CL)
 
@@ -618,12 +689,16 @@ def review_season(SEA, E, B, M, n, folder, RR_of, tag, upto=None, log=print, X_o
     """`_4_roster.review_season` 과 같고 불펜 고르기만 확률로(저장 이름 '확률A복기_…' · '확률B복기_…').
     fp = {game_id: 경기 자료 지문}(10-28 사전점검 B-1 — 3번이 `_4_ver.game_fp` 로 넘김, 앞 경기 기록이 정정되면 그 경기와 뒤 경기 다시 계산).
     None 이면 열쇠가 예전과 같음."""
+    _need_fp(fp, "review_season")
     import _4_roster as RO
-    import _4_live as LV
     import _4_season_ind as IND
     G = SEA.games if upto is None else SEA.games.head(upto)
     ch = SS.key("판", VER.code(SS, RS, LV, "_4_pen_pick", IND if X_of else None), _mkey(M))   # 10-24 — 파일 전체 대신 판 번호(`_4_ver`)
-    cfg = tuple(sorted(SEA.cfg.items()))
+    cfg = tuple(sorted(SEA.cfg.items()))                     # 12-01 — 단계(설정 STAGE)가 여기 들어 있어 ① 굴림은 열쇠가 따로 잡힘
+    stg = SS.stage_of(SEA.cfg)
+    if getattr(E, "stage", None) != stg and stg == 1:        # ① 재료에 당일 명단을 넘기면 당일 등록 선수가 샘 — 멈춤
+        raise ValueError("review_season — 설정 STAGE 1 인데 명단(E)이 ① 단계가 아닙니다(`ENT_OF.staged(1)` 을 넘길 것)")
+    name_of = (lambda g: f"{tag_of(M)}전날_{g}") if stg == 1 else (lambda g: f"{tag_of(M)}복기_{g}")      # ① 은 저장 이름도 따로('…전날_경기')
     res, new = [], 0
     for i, row in enumerate(G.itertuples(index=False)):
         ent = E(row)
@@ -632,13 +707,14 @@ def review_season(SEA, E, B, M, n, folder, RR_of, tag, upto=None, log=print, X_o
         k = SS.key(ch, cfg, RO.ekey(ent), tag, row.game_id, n, fp_)
         if fp is not None:
             k = SS.key(k, fp.get(row.game_id))
-        k = VER.carry(folder, f"{tag_of(M)}복기_{row.game_id}", k, row.game_id)     # 10-24 — 규칙에 안 걸리는 경기는 지난 결과를 새 열쇠로
-        out, hit = SS.cached(folder, f"{tag_of(M)}복기_{row.game_id}", k,
+        k = VER.carry(folder, name_of(row.game_id), k, row.game_id)     # 10-24 — 규칙에 안 걸리는 경기는 지난 결과를 새 열쇠로
+        out, hit = SS.cached(folder, name_of(row.game_id), k,
                              lambda: review_game(SEA, row, ent, n, RR_of, B, M, i * 7, X_of))
         new += (not hit)
         res.append(out)
         if log and (i + 1) % 10 == 0:
             log(f"  {i + 1}/{len(G)}경기 (새로 계산 {new})")
+        VER.progress(i + 1, len(G), "복기")                  # 11-30 — 실행 시간 규칙(끝날 예상을 멈추는 선과 견줌 · 알림만)
     if log:
         log(f"{len(G)}경기 끝 — 새로 계산 {new}")
     return res
@@ -659,8 +735,9 @@ def _lazy_info(raw):
 
 
 def _sides(SEA, S, row, ent, B):
-    A, _ = SS.pregame_side(SEA, S, row.game_id, row.away_team, ent)
-    H, _ = SS.pregame_side(SEA, S, row.game_id, row.home_team, ent)
+    lus = pre_lineups(SEA, row, ent) if SS.stage_of(SEA.cfg) == 1 else {}      # 12-01 — ① 경기 전날은 예상 라인업
+    A, _ = SS.pregame_side(SEA, S, row.game_id, row.away_team, ent, lineup=lus.get(row.away_team))
+    H, _ = SS.pregame_side(SEA, S, row.game_id, row.home_team, ent, lineup=lus.get(row.home_team))
     pinfo = {sd.team: pen_side(sd, S, ent.get(sd.team, {}).get("투수", []), B, SEA.season, gid=row.game_id) for sd in (A, H)}
     return A, H, pinfo
 
@@ -668,6 +745,7 @@ def _sides(SEA, S, row, ent, B):
 def windows(SEA, E, B, M, RR_of, X_of, raw, n, folder, key, log=print, fp=None):
     """`_4_roster.windows` 와 같고 불펜 고르기만 확률로.
     fp = {game_id: 경기 자료 지문}(10-27 사전점검 B-1 — 7번이 넘김, 그 경기까지의 기록이 정정되면 다시 계산). None 이면 열쇠가 예전과 같음."""
+    _need_fp(fp, "windows")
     import _4_roster as RO
     import _4_base_runs as BRB
     import _4_starter_window as SW
@@ -676,7 +754,8 @@ def windows(SEA, E, B, M, RR_of, X_of, raw, n, folder, key, log=print, fp=None):
     for i, row in enumerate(SEA.games.itertuples(index=False)):
         ent = E(row)
         def calc(row=row, i=i, ent=ent):
-            S = SEA.state(row.game_date)
+            S3 = SEA.state(row.game_date)
+            S = SS.pre_state(SEA, S3, row.game_date)           # 12-01 — 경기 전 굴림은 ② 당일 재료(대부분 날짜는 S3 그대로)
             RR, X = RR_of(row.game_date), X_of(row.game_date, S)
             A, H, pinfo = _sides(SEA, S, row, ent, B)
             w = SW.sim_windows(make_sim(SEA, S, i * 7, RR, X, row.stadium, M, pinfo), A, H, "bullpen", n)
@@ -697,11 +776,13 @@ def windows(SEA, E, B, M, RR_of, X_of, raw, n, folder, key, log=print, fp=None):
         rows += o
         if log and (i + 1) % 20 == 0:
             log(f"  선발 구간 {i + 1}/{len(SEA.games)}경기")
+        VER.progress(i + 1, len(SEA.games), "선발 구간")
     return pd.DataFrame(rows)
 
 
 def regular(SEA, E, B, M, RR_of, X_of, raw, n, folder, key, log=print, fp=None):
     """`_4_roster.regular` 와 같고 불펜 고르기만 확률로(7번 9부 ②). fp = `windows` 와 같음(10-27 B-1)."""
+    _need_fp(fp, "regular")
     import _4_roster as RO
     import _4_base_runs as BRB
     import _4_starter_check as SPC
@@ -711,7 +792,8 @@ def regular(SEA, E, B, M, RR_of, X_of, raw, n, folder, key, log=print, fp=None):
     for i, row in enumerate(SEA.games.itertuples(index=False)):
         ent = E(row)
         def calc(row=row, i=i, ent=ent):
-            S = SEA.state(row.game_date)
+            S3 = SEA.state(row.game_date)
+            S = SS.pre_state(SEA, S3, row.game_date)           # 12-01 — 경기 전 굴림은 ② 당일 재료(대부분 날짜는 S3 그대로)
             RR, X = RR_of(row.game_date), X_of(row.game_date, S)
             A, H, pinfo = _sides(SEA, S, row, ent, B)
             sims = SPC.sim_starters(make_sim(SEA, S, i * 7, RR, X, row.stadium, M, pinfo), A, H, "bullpen", n)
@@ -726,6 +808,7 @@ def regular(SEA, E, B, M, RR_of, X_of, raw, n, folder, key, log=print, fp=None):
         rows += o
         if log and (i + 1) % 20 == 0:
             log(f"  선발 예상 vs 실제 {i + 1}/{len(SEA.games)}경기")
+        VER.progress(i + 1, len(SEA.games), "선발 예상")
     return pd.DataFrame(rows)
 
 
@@ -809,7 +892,7 @@ def ctx_table(B, seasons, situ=None):
             if bh is None:                                   # 그 경기에 타석이 없거나 추적 기록이 없음 → 손 표, 스위치히터는 새 투수 반대쪽
                 bh = hbs.get(int(b), "R")
                 if bh == "S":
-                    bh = fx[str(r.date)[:10]].get(int(b)) or ("L" if B.hp.get(int(r.pitcher_code), "R") == "R" else "R")
+                    bh = fx[str(r.date)[:10]].get(int(b)) or ("L" if B.hp_of(r.season, r.date).get(int(r.pitcher_code), "R") == "R" else "R")
             rows.append((bh, bool(r.start), nl, int(r.c7) if situ == "역할7" else int(r.cl)))     # 11-17 역할7 — 상황 칸 번호
     t = pd.DataFrame(rows, columns=["bh", "start", "nl", "cl"])
     out = {}
@@ -835,12 +918,19 @@ def pen_weights(M, inf, pen, hp, ctx):
     return out
 
 
+def hp_at(B, season, S):
+    """경기를 예측할 때의 투수 손 표 — 날짜 재료에 그 날짜 전 손 표(`S['V']['hands']`, 12-01)가 있으면 그것, 없으면 그 시즌 이하 표(`Base.hp_of`)."""
+    V = S.get("V") if isinstance(S, dict) else None
+    h = V.get("hands") if isinstance(V, dict) else None
+    return h[1] if h else B.hp_of(season)
+
+
 def pen_w_of(B, M, ctx, season, gid=None, date=None, ent=None, fatigue=True):
     """`_4_season_lineup.one_game_x(pen_w_of=…)` 에 넘길 함수 — 상대 불펜을 그날 명단 전원으로 바꾸고 타자 손별 무게."""
     def f(side, S):
         roster = (ent or {}).get(side.team, {}).get("투수", [])
         inf = pen_side(side, S, roster, B, season, gid=gid, date=date, fatigue=fatigue)
-        return pen_weights(M, inf, side.pen, B.hp, ctx) if side.pen else None
+        return pen_weights(M, inf, side.pen, hp_at(B, season, S), ctx) if side.pen else None
     return f
 
 
@@ -888,6 +978,7 @@ def season_lineups(SEA, E, B, M, ctx, LU, folder, upto=None, top_k=3, min_pos=5,
         res.append(out)
         if log and (i + 1) % 5 == 0:
             log(f"  {i + 1}/{len(G)}경기 (새로 계산 {new})")
+        VER.progress(i + 1, len(G), "라인업")
     if log:
         log(f"{len(G)}경기 끝 — 새로 계산 {new} · 저장한 결과 {len(G) - new}")
     return res
@@ -924,7 +1015,7 @@ def optimal_lineup(SEA, S, LU, cands, opp, opp_sp, opp_roster_p, home, B, M, ctx
     cands = [c for c in cands if SS.has_rec(S, c, "b")]
     side = SS.Side(opp, [], opp_sp, [])
     inf = pen_side(side, S, opp_roster_p, B, SEA.season, date=date, fatigue=fatigue)
-    pw = pen_weights(M, inf, side.pen, B.hp, ctx) if side.pen else None
+    pw = pen_weights(M, inf, side.pen, hp_at(B, SEA.season, S), ctx) if side.pen else None
     vec = SL.batter_vectors(SEA, S, cands, opp_sp, side.pen, home, s_share, opp, pen_w=pw)
     mats = {c: SL.player_matrix(v, Mk) for c, v in vec.items()}
     el = LV.eligibility(LU, date, cands, min_pos, min_share)

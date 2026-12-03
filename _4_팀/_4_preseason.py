@@ -80,9 +80,10 @@ def inputs(pa, season):
     r2 = (p2.pitcher_role.eq("선발").astype(int) * 2 - 1).groupby(p2.pitcher_code).sum() if len(p2) else pd.Series(dtype=float)
     return dict(season=str(season), p1=p1, p2=p2, L=_rates(p1), LR=SP._role_rates(p1), BPOOL=_rates(fb) if len(fb) else _rates(p1),
                 pools=pools, r1=r1, r2=r2, B1=_cnt(p1, "batter_code"), B2=_cnt(p2, "batter_code"),
-                P1=_cnt(p1, "pitcher_code"), P2=_cnt(p2, "pitcher_code"),
-                bf=p1.groupby("pitcher_code").size(), bpa=p1.groupby("batter_code").size(),
-                names=pd.concat([x.groupby("batter_code").batter_name.last(), x.groupby("pitcher_code").pitcher_name.last()]).groupby(level=0).last())
+                P1=_cnt(p1, SS.PIT_KEY), P2=_cnt(p2, SS.PIT_KEY),                 # 12-02 사용자 — 투수 결과 · 상대 타자는 기록 투수(역할 r1 · r2 는 던진 투수 흐름)
+                bf=p1.groupby(SS.PIT_KEY).size(), bpa=p1.groupby("batter_code").size(),
+                names=pd.concat([x.groupby("batter_code").batter_name.last(), x.groupby("pitcher_code").pitcher_name.last(),
+                                 x.groupby(SS.PIT_KEY).rec_pitcher_name.last()]).groupby(level=0).last())
 
 
 def bat_alpha(D, code=None, name=None, group=None):

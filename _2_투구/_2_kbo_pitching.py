@@ -72,8 +72,10 @@ def _load(path):
 
 
 def _score_track(obj):
-    """중계 글 줄마다 (seqno, 공격 쪽 'home'/'away', 그때 마운드 투수 코드, 홈 점수, 원정 점수) — seqno 순서(11-22).
-    공격 쪽 = textRelays[].homeOrAway('1' = 홈 공격), 투수 = currentGameState.pitcher(수비 팀 투수)."""
+    """중계 글 줄마다 (seqno, 공격 쪽 'home'/'away', 그때 마운드 투수 코드, 홈 점수, 원정 점수, 줄 종류) — seqno 순서(11-22).
+    공격 쪽 = textRelays[].homeOrAway('1' = 홈 공격), 투수 = currentGameState.pitcher(수비 팀 투수).
+    12-02 — 줄 종류(textOptions[].type 글자)를 같이 돌려줌: 반이닝 머리 줄('0' — "8회말 LG 공격")의 투수 코드는 그때 마운드 투수가 아니고(원본 전 경기의
+    약 76 % 가 그 팀의 경기 마지막 투수), 타자 소개 줄('8')은 투수 교체 줄 바로 앞이면 교체 전 투수가 남음 → `decide_917` 이 이 두 종류를 빼고 봄(`_threw`)."""
     ev = []
     for inn in (obj.get("innings") or {}).values():
         for tr in (inn or {}).get("textRelays") or []:
@@ -82,16 +84,243 @@ def _score_track(obj):
                 g = o.get("currentGameState") or {}
                 if o.get("seqno") is None or g.get("homeScore") in (None, "") or g.get("awayScore") in (None, ""):
                     continue
-                ev.append((float(o["seqno"]), side, str(g.get("pitcher") or ""), int(g["homeScore"]), int(g["awayScore"])))
+                ev.append((float(o["seqno"]), side, str(g.get("pitcher") or ""), int(g["homeScore"]), int(g["awayScore"]), str(o.get("type"))))
     ev.sort()
     return ev
+
+
+NO_THROW_TYPES = ("0", "8")      # 12-02 사용자 — 투수 코드를 믿지 않는 줄 종류: 반이닝 머리 줄 · 타자 소개 줄(실제로 안 던진 동명이인 코드가 적힘)
+
+
+def _threw(e):
+    """`_score_track` 줄 e 의 투수 코드를 '그때 마운드 투수' 로 봐도 되는가 — 머리 줄 · 타자 소개 줄이 아니면 참."""
+    return e[5] not in NO_THROW_TYPES
+
+
+_RX_917_RUN = re.compile(r"^([123])루주자\s*(.+?)\s*:\s*(.*)$")
+_RX_917_PR = re.compile(r"^([123])루주자\s*(.+?)\s*:\s*대주자\s*(.+?)\s*\(으\)로 교체")
+_RX_917_ADV = re.compile(r"([123])루까지 진루")
+_WALK_COUNTS = {(2, 0), (2, 1), (3, 0), (3, 1), (3, 2)}        # 9.16⒣⑴ — 이 볼카운트에서 바뀌고 타자가 4구면 앞 투수 책임
+_PA_T, _RUN_T = ("13", "23"), ("14", "24")
+
+
+class _Stop917(Exception):
+    """반이닝을 더 따라갈 수 없음 — 사유를 들고 올라가 '못 가림' 이 됨(틀리게 고르지 않게)."""
+
+
+def _bat_kind_917(res):
+    """타자 결과 글 → 'hr'(홈런) · 'hit'(안타) · 'bb'(4구) · 'own'(몸에 맞는 볼 · 실책 · 낫아웃 폭투/포일 · 타격방해 — 그 타석 투수 책임으로 출루)
+    · 'fc'(땅볼로 출루 · 야수선택 · 병살타로 출루 — 앞 주자가 아웃되며 삶) · 'k'(삼진) · 'out'(그 밖의 아웃) · None(모르는 글)."""
+    if re.search(r"낫아웃\s*(폭투|포일)", res):                  # '스트라이크 낫아웃 폭투' — 글에 '출루' 가 없지만 살아 나감
+        return "own"
+    if "출루" in res:
+        return "own" if ("실책" in res or "타격방해" in res) else "fc"
+    if "아웃" in res:
+        return "k" if ("삼진" in res or "낫 아웃" in res or "낫아웃" in res or "쓰리번트" in res) else "out"
+    if "홈런" in res:
+        return "hr"
+    if re.search(r"1루타|2루타|3루타|내야안타|번트안타", res):
+        return "hit"
+    if re.search(r"볼넷|4구", res):
+        return "bb"
+    if "몸에 맞는" in res:
+        return "own"
+    if "희생플라이" in res:                                     # '희생플라이 (좌익수 실책)' — 실책으로 타자도 삶
+        return "own" if "실책" in res else "out"
+    return None
+
+
+def _bat_pitcher_917(H, pa_start, i, kind, res):
+    """타자의 책임 투수(9.16⒣). 타석 도중 투수가 바뀌었으면
+      ⑴ 바뀔 때 볼카운트가 2-0 · 2-1 · 3-0 · 3-1 · 3-2 이고 타자가 4구 → 앞 투수(자동 고의4구는 구원 투수 — 2022 ~ 26 의 18타석이 모두 그렇게 적힘)
+      ⑵ 그 볼카운트였어도 안타 · 실책 · 야수선택 · 포스아웃 · 몸에 맞는 볼로 나가면 구원 투수   ⑶ 그 밖의 볼카운트 → 구원 투수."""
+    e = H[i]
+    pit = [x for x in H[pa_start:i] if x[2] == "1" and x[3]]
+    if not pit or all(x[3] == e[3] for x in pit):
+        return e[3]
+    ch = [x for x in H[pa_start:i] if x[2] == "2" and x[4].startswith("투수 ") and "투수" in x[4].split(" : ", 1)[-1]]
+    if len({x[3] for x in pit} | {e[3]}) != 2 or len(ch) != 1:
+        raise _Stop917("타석 도중 투수 교체를 읽지 못함")
+    try:
+        cnt = (int(ch[0][5]), int(ch[0][6]))
+    except (TypeError, ValueError):
+        raise _Stop917("타석 도중 교체 — 볼카운트를 읽지 못함")
+    if cnt in _WALK_COUNTS and kind == "bb" and "고의" not in res:
+        return pit[0][3]
+    return e[3]
+
+
+def _trace_916(H):
+    """반이닝 줄 H(`_charged_917` 이 만든 줄) → (plays, 멈춘 사유 또는 None). plays = [{'last': 그 플레이 마지막 줄 seqno, 'dif': 그 줄의 점수 차, 'runs': [(득점 주자, 책임 투수)…]}].
+    누상 주자 R(앞선 주자부터 — [이름, 루, 그 주자를 남긴 투수])와 책임 투수 줄 q 를 나란히 들고 감. 9.16⒢ 는 '주자 개개인보다 남긴 주자의 수' 라
+    득점은 **앞선 주자부터 책임 줄 앞 칸** 을 씀(누가 홈을 밟았는지가 아니라 몇 번째 득점인지).
+      · 타자가 살아 나가면 책임 줄 끝에 그 타석 투수(9.16⒣ — `_bat_pitcher_917`).
+      · 야수선택 · 포스아웃으로 타자가 살고 앞 주자가 아웃 → 책임 줄 그대로(9.16⒢ [예2][예3][예5][예6]). 타자주자가 아웃된 주자의 '남긴 투수' 를 이어받음.
+        그 플레이에서 주자 둘이 아웃이면 하나만 뺌([주2] '이때는 1을 뺀다').
+      · 타자 행위와 관계없는 주자 아웃(도루실패 · 견제사 · 폭투 사이 진루실패 · 삼진 때 도루실패)과 더 가려다 아웃(안타 때 · 한 플레이에서 진루한 뒤 아웃)
+        → **그 주자를 남긴 투수의 칸** 하나를 뺌(9.16⒢ [부기] · [예4] · [예7] · [주2]).
+      · 타자도 아웃되는 병살(땅볼 병살 · 뜬공 뒤 주자 아웃) → **책임 줄 맨 끝 칸**(가장 늦게 나온 투수 몫)을 뺌 = 앞 투수 몫은 그대로.
+        ⚠ 원문 [주2] 는 '남긴 주자가 타자와 함께 병살되면 남긴 주자 수가 준다' 인데, KBO 기록판은 그렇게 적지 않음 — 2022 ~ 26 에 이 차이가 실점에
+        드러난 3경기(2022-05-29 삼성@LG 7회초 · 2022-10-05 LG@KIA 7회초 · 2026-08-12 LG@히어로즈 8회말, 모두 만루 투수 → 포수 → 1루수 병살)에서 앞 투수 실점이
+        줄지 않았고, 2026-08-12 는 패전도 앞 투수(김진수). 원문대로 하려면 아래 `_drop(…, "dp")` 의 'last' 를 'owner' 로(그러면 이 3경기 실점 · 1경기 패전이 KBO 와 달라짐).
+      · 대주자는 원래 주자 자리. 같은 이름 주자가 둘이면 주자 줄의 '몇 루주자' 로 가리고, 그래도 못 가리면 멈춤.
+    검산(12-02, 읽기만): 2022 ~ 26 원본 3,677경기 가운데 끝까지 따라간 3,674경기에서 투수별 실점이 기록판(run)과 같은 경기 3,672(다른 2경기 = 2023-08-18 LG@SSG 7회초 · 2026-05-30 롯데@NC 7회말 — 기록원 판단), 패전 있는 3,604경기의 패전 투수는 모두 KBO 와 같음."""
+    R, q, plays = [], [], []
+    pa_start, i = 0, 0
+
+    def _find(name, base, pool, batter=None, once=False):
+        c = [r for r in pool if r[0] == name]
+        if len(c) > 1:                                          # 같은 반이닝에 같은 이름 주자 둘 — 주자 줄의 '몇 루주자' 로 가림
+            c = [r for r in c if r[1] == base]
+            if len(c) == 2 and once and batter is not None and any(r is batter for r in c):
+                c = [r for r in c if r is not batter]           # 타자와 같은 루 · 같은 이름이고 그 줄이 하나뿐 — 자리를 비워 줘야 하는 앞 주자의 줄
+            if len(c) != 1:
+                raise _Stop917(f"같은 이름 주자가 둘 — 가리지 못함({name})")
+        if not c:
+            raise _Stop917(f"주자 줄의 이름을 누상에서 못 찾음({name})")
+        return c[0]
+
+    def _drop(k, how):
+        if how == "last":
+            j2 = len(q) - 1
+        else:                                                   # 'owner' — 그 주자를 남긴 투수의 칸(그 자리 칸이 그 투수면 그 칸)
+            j2 = k if q[k] == R[k][2] else (q.index(R[k][2]) if R[k][2] in q else k)
+        del q[j2]
+        del R[k]
+
+    try:
+        while i < len(H):
+            e = H[i]
+            t = e[4]
+            if e[2] == "8":                                     # 타자 소개 줄 = 타석의 첫 줄
+                pa_start = i
+            elif e[2] == "2":
+                pr = _RX_917_PR.match(t)
+                if pr:
+                    _find(pr.group(2), int(pr.group(1)), R)[0] = pr.group(3)
+            if e[2] not in _PA_T + _RUN_T:
+                i += 1
+                continue
+            j = i + 1                                           # 한 플레이 = 타자 결과 줄(있으면) + 딸린 주자 줄
+            while j < len(H) and H[j][2] in _RUN_T:
+                j += 1
+            play = H[i:j]
+            bat, res, kind = None, "", None
+            if e[2] in _PA_T:
+                if " : " not in t:
+                    raise _Stop917("타자 결과 줄을 읽지 못함")
+                bat, res = (s.strip() for s in t.split(" : ", 1))
+                kind = _bat_kind_917(res)
+                if kind is None:
+                    raise _Stop917(f"모르는 타자 결과({res[:20]})")
+            bp = None
+            if kind in ("hr", "hit", "bb", "own", "fc"):
+                bp = _bat_pitcher_917(H, pa_start, i, kind, res)
+                if not bp:
+                    raise _Stop917(f"{bat} 타석의 투수 코드가 비어 있음")
+            B = [bat, 3 if "3루타" in res else 2 if "2루타" in res else 1, bp] if (bp and kind != "hr") else None
+            pool = R + ([B] if B else [])                       # 타자주자도 같은 플레이의 주자 줄에 나옴('1루주자 타자 : 2루까지 진루')
+            st, moved = {}, set()
+            heads = [x[4].split(":", 1)[0].split() for x in play if x[2] in _RUN_T]      # 주자 줄 머리('1루주자', 이름) — 같은 머리가 몇 줄인지
+            for x in play:
+                if x[2] not in _RUN_T:
+                    continue
+                m = _RX_917_RUN.match(x[4])
+                if not m:
+                    raise _Stop917(f"주자 줄을 읽지 못함({x[4][:20]})")
+                r = _find(m.group(2), int(m.group(1)), [p for p in pool if id(p) not in st], B,
+                          heads.count(x[4].split(":", 1)[0].split()) == 1)
+                if "홈인" in m.group(3):
+                    st[id(r)] = "home"
+                elif "아웃" in m.group(3):
+                    st[id(r)] = "out"
+                else:
+                    a = _RX_917_ADV.search(m.group(3))
+                    if not a:
+                        raise _Stop917(f"모르는 주자 줄({m.group(3)[:20]})")
+                    r[1] = int(a.group(1))
+                    moved.add(id(r))
+            # 득점 = 앞선 주자부터(원본의 홈인 줄 순서는 실제 순서가 아님), 타자(홈런 등)는 마지막 — 아웃 처리보다 먼저
+            home = [k for k, r in enumerate(R) if st.get(id(r)) == "home"]
+            runs = [(R[k][0], q[k]) for k in home]
+            for k in reversed(home):
+                del R[k], q[k]
+            outs = [r for r in R if st.get(id(r)) == "out"]
+            for r in [r for r in outs if id(r) in moved]:       # 한 플레이에서 진루한 뒤 아웃 = 더 가려다 아웃
+                outs.remove(r)
+                _drop(R.index(r), "owner")
+            b_st = st.get(id(B)) if B else None
+            if kind == "fc" and outs and b_st != "out":
+                B[2] = outs[0][2]
+                R.remove(outs[0])
+                R.append(B)
+                for r in outs[1:]:
+                    _drop(R.index(r), "last")
+                if b_st == "home":
+                    runs.append((bat, q[-1]))
+                    del R[-1], q[-1]
+            else:
+                for r in outs:
+                    _drop(R.index(r), "last" if kind in ("out", "fc") else "owner")
+                if kind == "hr" or b_st == "home":
+                    runs.append((bat, bp))
+                elif B and b_st != "out":
+                    R.append(B)
+                    q.append(bp)
+            if len(R) != len(q) or len(R) > 3:
+                raise _Stop917("누상 주자 수가 맞지 않음")
+            plays.append({"last": play[-1][0], "dif": play[-1][7], "runs": runs})
+            i = j
+    except _Stop917 as s:
+        return plays, str(s)
+    return plays, None
+
+
+def _charged_917(obj, seq, win_side):
+    """결승 득점(리드를 넘겨주고 다시 못 찾은 그 득점)의 책임 투수 → (투수 코드 또는 None, 사유). 12-02 사용자 "KBO 규칙으로 가리면 되지".
+    seq = `_score_track` 에서 마지막으로 리드가 넘어간 줄의 seqno(그 줄이 든 반이닝을 처음부터 따라감 — `_trace_916`).
+    결승 플레이 = 그 반이닝에서 seq 뒤로 처음 리드가 0 이하 → 양수로 넘어가는 플레이. 점수 차는 플레이마다 득점 수로 직접 세고(1회초 선두타자 홈런은
+    머리 줄에 이미 1 : 0 이 적혀 있어 줄의 점수만 믿으면 못 찾음), 그 플레이 마지막 줄의 점수와 다르면 고르지 않음.
+    한 플레이에 여럿이 득점하면 리드를 넘긴 득점 = (1 − 그 전 점수 차)번째 득점. 줄 모양이 예상과 다르면 None — 틀리게 고르지 않게."""
+    L = []
+    for ik, inn in (obj.get("innings") or {}).items():
+        for tr in (inn or {}).get("textRelays") or []:
+            for o in tr.get("textOptions") or []:
+                if o.get("seqno") is None:
+                    continue
+                g = o.get("currentGameState") or {}
+                try:
+                    dif = int(g["homeScore"]) - int(g["awayScore"])
+                    dif = dif if win_side == "home" else -dif
+                except (KeyError, TypeError, ValueError):
+                    dif = None
+                L.append((float(o["seqno"]), (str(ik), str(tr.get("homeOrAway"))), str(o.get("type")), str(g.get("pitcher") or ""),
+                          str(o.get("text") or "").strip(), g.get("ball"), g.get("strike"), dif))
+    L.sort(key=lambda e: e[0])
+    k = next((i for i, e in enumerate(L) if e[0] == seq), None)
+    if k is None:
+        return None, "결승 득점 줄을 찾지 못함"
+    H = [e for e in L if e[1] == L[k][1]]                       # 그 반이닝 전체(줄 순서)
+    prev = [e for e in L if e[0] < H[0][0] and e[2] in _PA_T + _RUN_T and e[7] is not None]
+    lead = prev[-1][7] if prev else 0                           # 반이닝을 시작할 때 점수 차(이긴 팀 기준) = 앞 반이닝 마지막 플레이 줄
+    plays, err = _trace_916(H)
+    for p in plays:
+        after = lead + len(p["runs"])
+        if p["last"] >= seq and lead <= 0 < after:
+            if p["dif"] != after:
+                return None, f"결승 플레이의 득점 수({len(p['runs'])})와 줄의 점수가 다름"
+            who, pc = p["runs"][-lead]
+            return (pc or None), f"결승점 주자 {who}"
+        lead = after
+    return None, (err or "결승 플레이를 그 반이닝에서 찾지 못함")
 
 
 def decide_917(obj, col, win_side, cands, starter_outs):
     """같은 팀 동명이인 가운데 승(col='W') · 패(col='L') 투수를 규칙 9.17 로 가림(11-22). 원본에 승 · 패 투수는 이름뿐이라 코드가 없음.
     승: 이긴 팀이 마지막으로 리드를 잡은(그 뒤 동점 · 역전 없음) 순간의 그 팀 기록투수(가장 최근에 수비하며 던진 투수, 9.17⒜).
         그 투수가 후보이고, 선발이면 5이닝(15아웃) 이상일 때만(9.17⒝). 아니면 기록원 판단(9.17⒞)이라 못 가림.
-    패: 그 결승 득점이 난 순간 진 팀 마운드의 후보(9.17⒡). 같은 반이닝에 다른 후보도 먼저 던졌으면 그 투수가 내보낸 주자일 수 있어 못 가림.
+    패: 결승점(리드를 넘겨주고 다시 못 찾은 그 득점)을 책임지는 투수(9.17⒠ '자기 실점 때문에' — 책임 주자 9.16⒢ · 볼카운트 9.16⒣ 로 `_charged_917` 이 가림, 12-02).
+        그 투수가 후보가 아니거나 반이닝 줄을 끝까지 못 따라가면 못 가림(사유가 '확인 필요' 에 남음).
     cands = 후보 pcode(문자열) 목록, starter_outs = {pcode: 아웃 수}(선발만). 반환 (pcode 또는 None, 사유)."""
     ev = _score_track(obj)
     if not ev:
@@ -102,23 +331,20 @@ def decide_917(obj, col, win_side, cands, starter_outs):
         return None, "결승 리드를 찾지 못함"
     k = j + 1                                                   # 마지막으로 리드를 잡은 줄
     if col == "W":
-        rec = next((e[2] for e in reversed(ev[:k + 1]) if e[1] != win_side and e[2]), None)
+        rec = next((e[2] for e in reversed(ev[:k + 1]) if e[1] != win_side and e[2] and _threw(e)), None)
         if rec is None:                                         # 그 팀이 아직 수비하기 전(1회초)에 리드 — 기록투수는 그 팀 선발(다음에 처음 던지는 투수)
-            rec = next((e[2] for e in ev[k:] if e[1] != win_side and e[2]), None)
+            rec = next((e[2] for e in ev[k:] if e[1] != win_side and e[2] and _threw(e)), None)      # 12-02 — 머리 줄의 코드(그 팀의 경기 마지막 투수일 때가 많음)를 집지 않게
         if rec not in cands:
             return None, f"리드 시점 기록투수 {rec} 가 후보가 아님(9.17⒞ 기록원 판단)"
         if rec in starter_outs and starter_outs[rec] < 15:
             return None, f"리드 시점 기록투수 {rec} 가 5이닝 미만 선발(9.17⒝ — 기록원 판단)"
         return rec, "9.17 리드 시점 기록투수"
-    p = ev[k][2]
+    p, why = _charged_917(obj, ev[k][0], win_side)                        # 12-02 사용자 — 결승점 주자를 내보낸 투수(책임 주자 9.16⒢ · 볼카운트 9.16⒣)
+    if p is None:
+        return None, why
     if p not in cands:
-        return None, f"결승 득점 때 마운드 {p} 가 후보가 아님"
-    s = k
-    while s > 0 and ev[s - 1][1] == ev[k][1]:                   # 그 반이닝의 첫 줄
-        s -= 1
-    if {e[2] for e in ev[s:k]} & (set(cands) - {p}):
-        return None, "같은 반이닝에 다른 후보도 먼저 던짐(그 투수가 내보낸 주자일 수 있음)"
-    return p, "9.17 결승 득점 때 마운드"
+        return None, f"결승점 주자를 내보낸 투수 {p} 가 후보가 아님({why})"
+    return p, f"9.17 결승점 주자를 내보낸 투수({why})"
 
 
 def _first_inning(obj):
@@ -290,9 +516,17 @@ def build_boxscores(raw_dir="raw", season=None, verbose=True):
             win_side = g.side.iloc[0] if col == "W" else ("away" if g.side.iloc[0] == "home" else "home")
             starter_outs = {p: o for p, o, s in zip(g.pcode, g.outs, g.seqno) if s == 1}
             try:
-                pick, why = decide_917(_load(os.path.join(raw_dir, gid + ".json.gz")), col, win_side, list(g.pcode), starter_outs)
+                _obj = _load(os.path.join(raw_dir, gid + ".json.gz"))
             except Exception as e:                     # 원본을 못 읽으면 확인 필요로
-                pick, why = None, f"원본을 읽지 못함 — {type(e).__name__}"
+                _obj, pick, why = None, None, f"원본을 읽지 못함 — {type(e).__name__}"
+            else:
+                if not isinstance(_obj, dict):         # 내용이 비어 있는 원본(null 등) — 앞 경기 값이 남지 않게
+                    _obj, pick, why = None, None, "원본 내용이 비어 있음"
+            if _obj is not None:
+                try:
+                    pick, why = decide_917(_obj, col, win_side, list(g.pcode), starter_outs)
+                except Exception as e:                 # 12-02 사용자 — 승 · 패 판정 함수의 뜻밖의 오류도 그 경기만 '못 가림'(1번 코드 셀 26 경고 줄 + CSV), 1번은 끝까지 돎
+                    pick, why = None, f"승 · 패 판정 함수의 뜻밖의 오류 — {type(e).__name__}: {e}"
             if pick is not None:
                 keep.loc[g.index[g.pcode == pick][0]] = True
             else:
@@ -795,7 +1029,7 @@ def compare_batting(official, ours, season=None, min_ab=100):
     # 통일하지 않으면 코드와 이름이 같은 KT·LG·NC 세 팀만 병합돼
     # 나머지 일곱 팀이 경고 없이 통째로 빠집니다.
     TEAM_NAME = {"HH": "한화", "HT": "KIA", "KT": "KT", "LG": "LG", "LT": "롯데",
-                 "NC": "NC", "OB": "두산", "SK": "SSG", "SS": "삼성", "WO": "키움"}
+                 "NC": "NC", "OB": "두산", "SK": "SSG", "SS": "삼성", "WO": "히어로즈"}
     official = official.copy()
     official["team"] = official["team"].map(lambda x: TEAM_NAME.get(x, x))
 

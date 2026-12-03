@@ -114,11 +114,12 @@ def pull_rows(SEA, PA_reg, PA_post):
     강판에 쓰는 엔진 값(교체표 · 팀 · 투수별 · 이닝 · 점수 차)만 그 경기 날짜 기준으로 — `IND.extras` 와 같은 함수."""
     sn = str(SEA.season)
     full = PA_post[PA_post.season.astype(str) == sn]
-    x = full[full.교체.notna() & full.game_id.map(SC.is_ps)].copy()
+    x = SS.mat_pitch(full)                                  # 11-30 — 제외 줄(경기째 · 등판전부 · 투구수만)은 강판 재료에서 뺌(리드는 아래에서 경기 전체 줄 `full` 로 셈)
+    x = x[x.교체.notna() & x.game_id.map(SC.is_ps)].copy()
     if not len(x):
         return pd.DataFrame(columns=["season", "game_id", "team", "role", "ie", "z", "y"])
     x["lead"] = pd.Series(IND._lead_after(full), index=full.index).reindex(x.index).values
-    x["pcv"] = x.시작투구 + x.투구
+    x["pcv"] = SS.pc_after(x)                               # 11-30 — 시작투구 + 끝투수투구 + 도중투구
     x["grv"] = (x.경기실점 + x.runs.fillna(0)).clip(upper=6).astype(int)
     x["irv"] = (x.이닝실점 + x.runs.fillna(0)).clip(upper=4).astype(int)
     x["role"] = np.where(x.pitcher_role.eq("선발"), "선발", "구원")
@@ -153,7 +154,7 @@ def pen_rows(B, M, E_of, season):
         inf = B.info(sn, r.team, cands, date=r.date)
         nl = PP.ev_nl(B, r, fx)                              # 11-27 — 그 시즌 명단의 손 · 그 날짜의 선 쪽 고정
         for p in cands:
-            x = PP.feats(inf[p], B.hp.get(p, "R"), r.start, nl, r.c7, "역할7")
+            x = PP.feats(inf[p], B.hp_of(sn).get(p, "R"), r.start, nl, r.c7, "역할7")
             rows.append((sn, r.game_id, r.team, r.pa_no, p, int(p == int(r.pitcher_code)), float(x @ M.beta),
                          float(x[15:29] @ M.beta[15:29]), float(x[1]), float(x[2])))
     return pd.DataFrame(rows, columns=["season", "game_id", "team", "pa_no", "p", "y", "u", *PEN_COLS])
@@ -366,7 +367,9 @@ class NewRules:
     def sim(self, SEA, S, seed, RR, X, stadium, rg, cls=None):
         """`_4_ps_sched.make_sim` 이 부름 — rg = `game(...)` 결과. 후보 정보 날짜 = X['date'](`IND.extras`), 표시용 마무리를 rg['closer'] 에.
         cls = NewSim 을 이어받은 클래스(8번 4부 거울 — 홈 이점 켜기/끄기), None 이면 NewSim."""
-        X2 = dict(X or {})
+        if X is None:                                                # 11-30 사용자 — 개인 값 묶음(X) 없이 조용히 굴리지 않음(공 하나씩 재료 `pseq` 가 X 안에 있음)
+            raise RuntimeError("포스트시즌 새 엔진에 X(`_4_season_ind.extras`)가 없습니다 — 투구 수를 공 하나씩으로 뽑으려면 X['pseq'] 가 필요합니다")
+        X2 = dict(X)
         X2["pen3"] = None                                            # 포스트시즌 — 3연투 · 4연투 막지 않음(사용자 11-17)
         X2["ps_pull"] = self.adj["ps_pull"] if self.adj else None    # 포스트시즌 강판 보정(`_4_season_run._pull_t`)
         X2["ps_pen"] = self.adj["ps_pen"] if self.adj else None      # 포스트시즌 불펜 보정(`_4_pen_pick.PickSim._next_pitcher`)
@@ -379,7 +382,7 @@ class NewRules:
             rg["closer"][t] = self.closer_of(inf, ps)
         c = SEA.cfg
         return (cls or NewSim)(S["V"], S["H"], SEA.E, SEA.T, SEA.q, SEA.pull, S["pl"], SEA.hb, SEA.hp, c["K_H2H"],
-                      max_inn=c["MAX_INN"], seed=seed, RR=RR, X=X2, stadium=stadium, model=self.M, pinfo=pinfo)
+                      max_inn=c["MAX_INN"], seed=seed, RR=RR, X=X2, stadium=stadium, model=self.M, pinfo=pinfo, old_pitch=c.get("OLD_PITCH"))
 
 
 # ============================================================ 5. 5번 5부 — 판 비교(지금 엔진 · 3번 그대로 · 3번 + 보정), 실제 라인업 · 선발

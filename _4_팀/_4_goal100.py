@@ -53,9 +53,10 @@ import pandas as pd
 import _3_re24 as RE
 import _4_adjusted as _adj        # 11-22 — 승률(9.21(a) · 리그규정 제2조)도 `_4_adjusted.kbo_rate`(분수 그대로) — round() 는 짝수 쪽 반올림
 import _digits
+import _4_ver as VER            # 11-30 — 엔진 제외 판정표(`VER.exc_table`) · 모듈 맨 위 import(계산 함수 지문이 따라가게)
 
 TEAM_NAME = {"HH": "한화", "HT": "KIA", "KT": "KT", "LG": "LG", "LT": "롯데", "NC": "NC", "OB": "두산", "SK": "SSG",
-             "SS": "삼성", "WO": "키움"}
+             "SS": "삼성", "WO": "히어로즈"}
 GAMES = 144
 BOX_COLS = ["game_id", "game_date", "season", "team", "opp", "side", "pcode", "name", "role", "outs", "er", "run",
             "team_score", "opp_score"]
@@ -67,6 +68,13 @@ def _keep_games(d, games):
     if games is None:
         return d
     return d[d["game_id"].astype(str).isin(set(map(str, games)))].reset_index(drop=True)
+
+
+def _drop_exc_games(d):
+    """11-30 사용자 — 엔진 제외 판정표(`판정표/엔진제외_경기등판.csv`)의 '경기째' 경기를 득점 가치 재료에서 통째로 뺌(기대득점 표 · 결과별 값 · 선수 합계).
+    등판 단위(헤드샷 퇴장 다음 투수)는 그대로 둠. 이 표를 쓰는 저장 열쇠에는 `VER.exc_stamp()` 를 넣을 것."""
+    ex = set(VER.exc_table()["games"])
+    return d[~d["game_id"].astype(str).isin(ex)].reset_index(drop=True) if ex else d
 
 
 def pa_tables(seasons, folder=".", verbose=True, games_keep=None):
@@ -81,7 +89,9 @@ def pa_tables(seasons, folder=".", verbose=True, games_keep=None):
         d = pd.read_csv(os.path.join(folder, f"kbo_{sn}_regular.csv"), low_memory=False)
         d = _keep_games(d, games_keep)
         d["season"] = d["season"].astype(int).astype(str)
-        games.append(d.drop_duplicates("game_id")[["game_id", "stadium"]].rename(columns={"stadium": "구장"}))
+        _g = d.drop_duplicates("game_id")                    # 경기 · 구장 목록은 전부(실제 있었던 경기)
+        games.append(pd.DataFrame({"game_id": _g.game_id.to_numpy(), "구장": VER.park_names(_g.stadium, _g.game_date)}))   # 12-02 사용자 — 옛 대전 · 한밭 = '한밭' · 새 구장 = '대전 볼파크'(`_4_ver.park_name`)
+        d = _drop_exc_games(d)                                # 11-30 — 득점 가치 재료에서 '경기째' 5경기 뺌
         pa = RE.pa_states(d, season=sn, verbose=False)
         res = RE.re24(pa, RE.re_table(pa, verbose=False), verbose=False).dropna(subset=["RE24"])
         b = res.groupby(["bat_team", "batter_code"]).agg(타자=("batter_name", "last"), 타석=("RE24", "size"),
@@ -341,7 +351,7 @@ def park_factors(tg, n_boot=2000, seed=0):
     구장 S 의 득점 비 r = (S 에서 열린 경기의 양 팀 합계 득점/경기) ÷ (S 를 홈으로 쓰는 팀이 **다른 구장**에서 치른 경기의 같은 값).
         같은 팀들의 안 · 밖 경기를 견주므로 팀 전력은 상쇄됩니다. 같은 구장을 홈으로 쓰는 두 팀(LG · 두산)끼리의 경기는 뺍니다
         (밖 경기가 없는 대진이라 상대 구성이 달라짐). tg 에 있는 시즌을 전부 합쳐 구합니다 — 한 시즌(홈 약 70경기)으로는 오차가 ±0.07 ~ 0.08.
-        구장 이름이 바뀌면(한화 2024 한밭 → 2025 대전) 다른 구장으로 따로 구합니다.
+        구장 이름이 바뀌면(한화 2024 한밭 → 2025 대전 볼파크(12-02 — 구장 이름은 `_4_ver.park_name`: 옛 대전 · 한밭 = '한밭')) 다른 구장으로 따로 구합니다.
     구장 값 p(리그 평균 구장 = 1) · 다른 구장들의 평균 o : r = p / o, (m·p + (N − m)·o) / N = 1 (N = 팀 수, m = 그 구장을 홈으로 쓰는 팀 수)
     시즌 계수 f = h·p + (1 − h)·o, h = 그 팀 경기 중 그 구장에서 치른 비중(LG 는 두산 원정도 잠실이라 약 80/144).
         시즌마다 10개 팀 평균이 1 이 되게 맞춥니다. 팀의 득점 · 실점을 f 로 나누면 '평균 구장에서였다면' 의 값입니다.
@@ -519,7 +529,7 @@ ADJ_SRC = "kbo_all_regular.csv"
 ADJ_W_MAX = 3.0                         # 9번과 같음 — 결과 하나의 무게 상한
 POSITIONS = ["포수", "1루수", "2루수", "3루수", "유격수", "좌익수", "중견수", "우익수", "지명타자"]
 POS_OF = {2: "포수", 3: "1루수", 4: "2루수", 5: "3루수", 6: "유격수", 7: "좌익수", 8: "중견수", 9: "우익수", 0: "지명타자"}
-TEAM_CODE = {"HH": "한화", "HT": "KIA", "KT": "KT", "LG": "LG", "LT": "롯데", "NC": "NC", "OB": "두산", "SK": "SSG", "SS": "삼성", "WO": "키움"}
+TEAM_CODE = {"HH": "한화", "HT": "KIA", "KT": "KT", "LG": "LG", "LT": "롯데", "NC": "NC", "OB": "두산", "SK": "SSG", "SS": "삼성", "WO": "히어로즈"}
 NO_POS = "대타 · 대수비"                 # 선발로 나간 적 없는 타자의 자리
 
 
@@ -572,7 +582,7 @@ def adjusted_counts(seasons, src=ADJ_SRC, folder9=None, w_max=ADJ_W_MAX):
         out["배율 표"][s] = {"타자": rb[2], "투수": rp[2]}
         out["타자"][s], out["투수"][s] = BD.pa_counts(rb, "타자"), BD.pa_counts(rp, "투수")
         out["vec"][s] = {"타자": rb[0], "투수": rp[0]}
-    cols = ["season", "game_id", "pa_no", "batter_code", "pitcher_code", "batter_name", "pitcher_name", "bat_team", "field_team", "cat", *AD.WO_COLS]   # 11-28 — 끝내기 안타 몫
+    cols = ["season", "game_id", "pa_no", "batter_code", "pitcher_code", "rec_pitcher_code", "rec_pitcher_name", "batter_name", "pitcher_name", "bat_team", "field_team", "cat", *AD.WO_COLS]   # 11-28 — 끝내기 안타 몫 · 12-02 기록 투수
     q = pa[[c for c in cols if c in pa.columns or c in AD.WO_COLS]].copy()      # 11-28 검토 — 끝내기 몫 칸은 꼭 있어야(없으면 여기서 멈춤)
     q["pa_no"] = q["pa_no"].astype(float)
     out["pa"] = q
@@ -624,13 +634,13 @@ def _pa_values(adj, lw):
     """타석마다 기록 · ④ 값(리그 평균 타석 대비, 그 타석을 친 쪽 기준 — + 면 점수가 더 남) — 타자 쪽 · 투수 쪽 따로."""
     out = {}
     base = adj["pa"]
-    for who, me in (("타자", "batter_code"), ("투수", "pitcher_code")):
+    for who, me in (("타자", "batter_code"), ("투수", "rec_pitcher_code")):      # 12-02 사용자 — 투수 몫은 기록 투수(타석 · 삼진 · 볼넷)
         rows = []
         for s, pc in adj[who].items():
             w = lw.loc[s, ADJ_CATS].to_numpy(float)
             z = float(lw.loc[s, "평균"])
             A = pc[ADJ_CATS].to_numpy(float)
-            q = pc[["game_id", "pa_no", "batter_code", "pitcher_code", "cat"]].copy()
+            q = pc[["game_id", "pa_no", "batter_code", "pitcher_code", "rec_pitcher_code", "cat"]].copy()
             q["pa_no"] = q["pa_no"].astype(float)
             q["시즌"] = s
             q["④"] = A @ w - A.sum(1) * z
@@ -681,7 +691,8 @@ def player_values(adj, lw, box, ts, lg, lu, min_pos_pa=288):
     rpa = lg.set_index("시즌")["타석당 득점"].to_dict()
     pv = _pa_values(adj, lw)
     names_b = adj["pa"].drop_duplicates(["season", "batter_code"], keep="last").set_index(["season", "batter_code"])["batter_name"]
-    names_p = adj["pa"].drop_duplicates(["season", "pitcher_code"], keep="last").set_index(["season", "pitcher_code"])["pitcher_name"]
+    _np = adj["pa"].drop_duplicates(["season", "rec_pitcher_code"], keep="last")          # 12-02 — 기록 투수 이름(`AD.pa_records` 가 투구 줄에서 붙임)
+    names_p = pd.Series(_np["rec_pitcher_name"].to_numpy(), index=pd.MultiIndex.from_arrays([_np["season"], _np["rec_pitcher_code"].astype("int64")]))
     # 타자
     b = pv["타자"].groupby(["시즌", "bat_team", "batter_code"]).agg(n=("④", "size"), 원보정=("④", "sum"), 원기록=("기록", "sum")).reset_index()
     b = b.rename(columns={"bat_team": "팀", "batter_code": "코드"})
@@ -693,10 +704,16 @@ def player_values(adj, lw, box, ts, lg, lu, min_pos_pa=288):
     bx["팀"] = bx["team"].map(TEAM_NAME).fillna(bx["team"])
     role = bx.drop_duplicates(["game_id", "pcode"]).set_index(["game_id", "pcode"])["role"]
     p = pv["투수"].copy()
-    p["role"] = role.reindex(list(zip(p["game_id"], p["pitcher_code"].astype(str)))).to_numpy()
+    p["rec_pitcher_code"] = p["rec_pitcher_code"].astype("int64")          # 12-02 검토 — 기록 투수 칸은 실수(float)라 글자로 바꾸면 '12345.0' 이 되어 박스 코드와 안 맞음
+    p["role"] = role.reindex(list(zip(p["game_id"], p["rec_pitcher_code"].astype(str)))).to_numpy()      # 12-02 — 기록 투수의 그 경기 역할(박스)
+    if p["role"].isna().mean() > 0.01:                                      # 12-02 검토 — 박스에서 역할을 못 찾은 타석이 많으면(코드 꼴 어긋남 등) 조용히 줄지 않게 멈춤
+        raise ValueError(f"④ 투수 — 박스스코어에서 역할을 못 찾은 타석 {int(p['role'].isna().sum())}/{len(p)}")
+    if p["role"].isna().any():                                              # 12-02 사용자 — 1 % 이하라 멈추지 않고 빼는 타석도 알림 한 줄
+        print(f"  알림 — ④ 투수: 박스스코어에서 역할을 못 찾아 뺀 타석 {int(p['role'].isna().sum())}/{len(p)}"
+              f"(기록 투수 코드 {sorted(set(p.loc[p['role'].isna(), 'rec_pitcher_code'].astype(int).tolist()))[:10]})")
     p = p[p["role"].notna()]
-    p = p.groupby(["시즌", "field_team", "pitcher_code", "role"]).agg(n=("④", "size"), 원보정=("④", "sum"), 원기록=("기록", "sum")).reset_index()
-    p = p.rename(columns={"field_team": "팀", "pitcher_code": "코드", "role": "구분"})
+    p = p.groupby(["시즌", "field_team", "rec_pitcher_code", "role"]).agg(n=("④", "size"), 원보정=("④", "sum"), 원기록=("기록", "sum")).reset_index()
+    p = p.rename(columns={"field_team": "팀", "rec_pitcher_code": "코드", "role": "구분"})
     ip = bx.groupby([bx["season"].astype(str), "팀", "pcode", "role"])["outs"].sum() / 3.0
     p["물량"] = ip.reindex(list(zip(p["시즌"], p["팀"], p["코드"].astype(str), p["구분"]))).to_numpy(float)
     p["선수"] = [names_p.get((s, c), str(c)) for s, c in zip(p["시즌"], p["코드"])]
@@ -1331,11 +1348,14 @@ def event_tables(seasons, folder=".", verbose=True, games_keep=None):
     bat, pit, val = [], [], []
     for sn in map(str, seasons):
         d = pd.read_csv(os.path.join(folder, f"kbo_{sn}_regular.csv"), low_memory=False)
-        d = _keep_games(d, games_keep)
+        d = _drop_exc_games(_keep_games(d, games_keep))      # 11-30 — '경기째' 5경기 뺌(`pa_tables` 와 같은 기준)
         d["season"] = d["season"].astype(int).astype(str)
         pa = RE.pa_states(d, season=sn, verbose=False)
         res = RE.re24(pa, RE.re_table(pa, verbose=False), verbose=False).dropna(subset=["RE24"])
-        res = res.assign(batter_code=res["batter_code"].astype(str), pitcher_code=res["pitcher_code"].astype(str))
+        _nm = dict(zip(res["pitcher_code"].astype(str), res["pitcher_name"]))
+        res = res.assign(batter_code=res["batter_code"].astype(str),
+                         pitcher_code=res["rec_pitcher_code"].astype(res["pitcher_code"].dtype).astype(str))     # 12-02 사용자 — 투수 몫은 기록 투수(규칙 9.16⒣)
+        res["pitcher_name"] = res["pitcher_code"].map(_nm).fillna(res["pitcher_name"])
         b = res.groupby(["bat_team", "batter_code", "evt"]).agg(타자=("batter_name", "last"), n=("RE24", "size"), re=("RE24", "sum")).reset_index()
         b = b.rename(columns={"bat_team": "팀", "batter_code": "코드", "evt": "결과"})
         p = res.groupby(["field_team", "pitcher_code", "pitcher_role", "evt"]).agg(투수=("pitcher_name", "last"), n=("RE24", "size"),
@@ -1585,7 +1605,7 @@ def engine_state(SEA, min_pa=ENG_MIN_PA):
     cur = SEA.pa_m[SEA.pa_m.season == SEA.season]
     V = {"league": SS._rates(cur), "bat": {}, "pit": {}}
     C = {}
-    for who, key in (("bat", "batter_code"), ("pit", "pitcher_code")):
+    for who, key in (("bat", "batter_code"), ("pit", SS.PIT_KEY)):          # 12-02 — 투수는 기록 투수(엔진과 같게)
         C[who] = {int(k): v for k, v in SS._counts(cur, key).items()}
         V[who] = {k: (v / v.sum(), float(v.sum()), 0.0) for k, v in C[who].items() if v.sum() >= max(min_pa, 1)}
     c = SEA.cfg
@@ -1600,7 +1620,8 @@ def engine_state(SEA, min_pa=ENG_MIN_PA):
             if k not in V["bat"]:
                 x = (v + c["K_NEW"] * Gv) / (v.sum() + c["K_NEW"])
                 V["bat"][k] = (x / x.sum(), float(v.sum()), 0.0)
-    S = {"cur": cur, "V": V, "H": SS.h2h(SEA.prior_m, cur), "pl": SS.pitch_lists(SEA.prior_m, cur), "freq": SS.relief_freq(SEA.prior_m, cur)}
+    cur_f = SEA.pa_f[SEA.pa_f.season == SEA.season]          # 11-30 — 흐름용(구원 등판 횟수 · 옛 표본은 안에서 거름)
+    S = {"cur": cur, "V": V, "H": SS.h2h(SEA.prior_m, cur), "pl": SS.pitch_lists(SEA.prior_f, cur_f), "freq": SS.relief_freq(SEA.prior_f, cur_f)}
     return S, C
 
 
@@ -1656,6 +1677,7 @@ def engine_basis_season(PA3, raw, ops, season, cfg, log=None):
             rows.append({"시즌": season, "game_id": gid, "팀": tm, "엔진기준득점": float(br), "타석표득점": int(act), "갈라진반이닝": int(sp)})
         if log and (i + 1) % 180 == 0:
             log(f"    {season} 엔진 기준 득점 {i + 1}/{len(gids)}경기")
+        VER.progress(i + 1, len(gids), f"엔진 기준 득점 {season}")      # 11-30 — 실행 시간 규칙(알림만)
     return pd.DataFrame(rows)
 
 
@@ -1673,7 +1695,8 @@ def _eng_code():
     import _4_season_sim as SS, _4_season_run as RS, _4_season_ind as IND, _4_season_pit as SP
     import _4_ver as VER
     h = hashlib.md5()
-    h.update(repr(VER.code(SS, RS, IND, SP)).encode())
+    h.update(repr(VER.code(SS, RS, IND, SP, "_4_pitchseq")).encode())      # 11-30 — 4번도 공 하나씩을 켜므로 `_4_pitchseq` 판도
+    h.update(VER.exc_stamp().encode())                       # 11-30 — 엔진 제외 판정표(강판 표 · 공 한 줄 표가 바뀌는데 선수 벡터 지문에는 안 잡히는 '투구수만' 줄까지)
     h.update(inspect.getsource(engine_games).encode())
     return h.hexdigest()[:12]
 
@@ -1712,7 +1735,7 @@ CFG_STAMPS = {"SPEED_GROUP": "_3_speed_group", "PINCH_RUN": "_3_pinch_run"}     
 CFG_OFF = ("PITCH_SEQ",)      # 11-19 사용자 — 3번에서 읽되 여기(4번 · 2번 19-3부)서는 끄는 설정: 공 하나씩은 공 한 줄 표(`_4_pitchseq.ROWS`)가 있어야 하고, 투구 수는 이 계산(실제 투수 운용)에 안 쓰임
 
 
-def cfg_from_nb3(path, my_team):
+def cfg_from_nb3(path, my_team, off=CFG_OFF):
     """3번 노트북 설정 셀의 엔진 설정을 그대로 읽어 12부 `ENG_CFG` 로(11-01 사용자 '3번과 같게' — 3번을 고치면 4번도 따라감).
     3번 코드 셀의 `CFG = dict(이름=값 이름, …)` 에 들어가는 이름들을 찾고, 각 이름의 값을 그 앞 대입문에서 글자 그대로(ast.literal_eval) 읽음
     (3번에 설정이 새로 붙어도 따라옴). 그 뒤의 `CFG.update(이름=값 이름, …)`(11-14 주루 · 작전 새 규칙)도 같이 읽음(11-14 — 예전엔 `CFG = dict(...)` 만).
@@ -1778,7 +1801,7 @@ def cfg_from_nb3(path, my_team):
             miss.remove(k)
     if miss:
         raise ValueError(f"3번 설정에서 값을 못 읽음: {miss} — 3번 설정 셀을 확인")
-    for k in CFG_OFF:                                          # 11-19 — 공 하나씩은 여기서 끔(공 한 줄 표가 없으면 `_4_season_ind.pitch_seq` 가 멈춤)
+    for k in off:                                              # 11-19 — 공 하나씩은 여기서 끔(공 한 줄 표가 없으면 `_4_season_ind.pitch_seq` 가 멈춤). 11-30 사용자 — 끄는 목록은 부르는 쪽이 정함(off — 4번은 () 로 켬 · 2번 19-3부는 기본값 그대로)
         if k in out:
             out[k] = False
     out["PIT_CODE"] = VER.code(SP)
@@ -1804,6 +1827,7 @@ def engine_games(SEA, S, RR, X, n, seed=0, log=None):
                      "실제 결과": "승" if fm > fo else ("패" if fm < fo else "무")})
         if log and (i + 1) % 36 == 0:
             log(f"    {i + 1}/{len(SEA.games)}경기")
+        VER.progress(i + 1, len(SEA.games), f"엔진 굴리기 {SEA.season}")      # 11-30 — 실행 시간 규칙(알림만)
     return pd.DataFrame(rows)
 
 

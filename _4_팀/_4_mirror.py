@@ -60,7 +60,7 @@ class HomePick(PP.PickSim):
 def make_sim(SEA, S, seed, RR, X, stadium, M, pinfo, home_on=False):
     c = SEA.cfg
     return HomePick(S["V"], S["H"], SEA.E, SEA.T, SEA.q, SEA.pull, S["pl"], SEA.hb, SEA.hp, c["K_H2H"],
-                    max_inn=c["MAX_INN"], seed=seed, RR=RR, X=X, stadium=stadium, model=M, pinfo=pinfo, home_on=home_on)
+                    max_inn=c["MAX_INN"], seed=seed, RR=RR, X=X, stadium=stadium, model=M, pinfo=pinfo, home_on=home_on, old_pitch=c.get("OLD_PITCH"))
 
 
 def game_seed(game_id, j, home_on):
@@ -103,6 +103,7 @@ def mirror_regular(SEA, E, B, M, RR_of, X_of, n, folder, key, log=print, fp=None
         rows += o
         if log and (i + 1) % 10 == 0:
             log(f"  거울 {i + 1}/{len(SEA.games)}경기")
+        VER.progress(i + 1, len(SEA.games), "거울")          # 11-30 — 실행 시간 규칙(알림만)
     return pd.DataFrame(rows)
 
 
@@ -132,7 +133,7 @@ def _ps_sim(SEA0, S, seed, RR, X, stadium, av, pull_c, crisis, home_on, rg=None)
     c = SEA0.cfg
     av_ = {q: 1.0 for q in av} if (rg is not None and rg.get("bull")) else av
     sim = HomePS(S["V"], S["H"], SEA0.E, SEA0.T, SEA0.q, SEA0.pull, S["pl"], SEA0.hb, SEA0.hp, c["K_H2H"], max_inn=15,
-                 seed=seed, RR=RR, X=X, stadium=stadium, avail=av_, pull_c=pull_c, crisis=crisis)
+                 seed=seed, RR=RR, X=X, stadium=stadium, avail=av_, pull_c=pull_c, crisis=crisis, old_pitch=c.get("OLD_PITCH"))
     sim.home_on = home_on
     return sim.set_rules(rg) if rg is not None else sim
 

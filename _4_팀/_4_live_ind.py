@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 
 import _4_live as LV
+import _4_season_pit as SP      # 12-01 — 맨 위에서(역할 `ROLE_ANY` · `pitcher_group` — 함수 안 import 는 `calc_hash` 가 못 따라감)
 import _4_season_run as RS
 import _4_season_sim as SS
 
@@ -124,13 +125,16 @@ class Temp:
     """코드가 없는 새 선수(개막 새 외국인 · 신인 — 기록에 아직 없어 이름으로 코드를 못 찾음)를 이름으로 임시 선수로(10-24 사용자).
     ENTRY · ROTATION · FIRST · LINEUP 의 이름을 '이름(임시 코드)' 로 바꿔 두면 아래 함수들(`_4_live.find_code` 등)이 그 코드를 씀.
     info = 설정 NEW_PLAYERS {이름: dict(손='R' | 'L' | 'S', 역할='선발' | '구원', 자리=[수비 위치 번호])} — 손을 안 적으면 우투 · 우타,
-    역할을 안 적으면 외국인 · 아시아쿼터 선발 · 그 밖 구원(4부와 같은 규칙), 자리를 안 적으면 최적 라인업 후보에서 자리 자격이 없음.
+    역할을 안 적으면 외국인 = 선발, 그 밖(아시아쿼터 · 국내 · 신인) = 역할 모름(`SP.ROLE_ANY` — 출발점이 선발 · 구원을 합친 값: 묶음 기준점이 있는 아시아쿼터 · 신인은 같은 묶음의 선발 + 구원 타석, 묶음 '국내' 인 한국 이름 투수는
+    예전과 같은 첫 등판 소표본 집단(역할 구분 없음 — 10-23 규칙) · 자동 선발 순서에 안 넣음 ·
+    1군 명단에 있으면 불펜 후보 · 예고 선발로 알려 주면 그날은 선발 — 12-01 사용자 「아시아쿼터도 선발일 수 있음 · 그냥 선발 구원 합친 값으로」), 자리를 안 적으면 최적 라인업 후보에서 자리 자격이 없음.
     확률은 다른 기록 없는 선수와 같음: 타자 = BAT_NEW_START 집단, 투수 = PIT_FIRST_START(국내 소표본 집단 · 외국인 · 아시아쿼터 묶음).
     그 선수의 첫 경기가 수집되면 기록에서 이름으로 진짜 코드를 찾으므로 임시 코드는 더 안 쓰임."""
 
     def __init__(self, pa, seasons, season, info=None):
         self.pa, self.ss, self.season, self.info = pa, list(seasons), str(season), dict(info or {})
         self.code, self.who = {}, {}
+        self.real_group = {}                       # 12-01 — 임시선수코드 파일에서 실제 코드가 생긴 선수의 {실제 코드: 묶음}(첫 경기가 수집된 뒤에도 파일에 적힌 묶음이 이어지게 — 7번 날짜별)
         self._next, self._csv = TEMP0, set()      # 11-28 — 다음 임시 코드 · 임시선수코드_2027.csv 에서 미리 넣은 코드(역할 · 손 · 자리는 그 파일 그대로)
 
     def fix(self, name, team, kind):
@@ -153,6 +157,7 @@ class Temp:
                 raise ValueError(f"임시 선수 {w.get('이름')} — 임시 코드 {c} 가 TEMP0({TEMP0}) 보다 작음 — 멈춤")
             self._next = max(self._next, c + 1)           # 11-29 검토 — 실제 코드가 생긴 줄도 그 번호는 다시 안 씀
             if w.get("실제 코드"):
+                self.real_group[int(w["실제 코드"])] = w.get("묶음") or "국내"
                 continue                                  # 실제 코드가 생긴 선수는 기록 코드로(임시 선수 아님)
             k = (str(w["이름"]).strip(), w["구분"])
             if k in self.code and self.code[k] != c:
@@ -162,7 +167,7 @@ class Temp:
             self.info[k[0]] = {**(self.info.get(k[0]) or {}), "손": w["손"], "자리": list(w.get("자리") or [])}
             if w["구분"] == "투수":
                 self.info[k[0]]["역할"] = w["역할"]           # None = 빈칸(모름 — 11-29)
-            self.info[k[0]]["묶음"] = w.get("묶음") or "국내"  # 11-29 — 역할 빈칸일 때 기록 없는 투수 규칙이 이름 규칙 대신 파일 '구분'을 씀(빈칸 = 국내, 7번 소속 명단 판정과 같게)
+            self.info[k[0]]["묶음"] = w.get("묶음") or "국내"  # 11-29 — 역할 빈칸일 때 기록 없는 투수 규칙이 이름 규칙 대신 파일 '구분'을 씀(12-01 사용자 — 파일 구분 빈칸은 `read_temp` 가 멈춤, 국내 선수도 '국내' 라고 적음)
             self._csv.add(c)
             self._next = max(self._next, c + 1)
 
@@ -173,7 +178,6 @@ class Temp:
         return {t: [self.fix(n, t, "투수") for n in v] for t, v in (ROT or {}).items()}
 
     def role(self, code):
-        import _4_season_pit as SP
         w = self.who.get(int(code))
         if not w:
             return None
@@ -185,7 +189,9 @@ class Temp:
             if r:
                 return r                                 # 11-29 사용자 — 빈칸(모름)이면 아래 기록 없는 투수 규칙(묶음 = 파일 '구분')
         g = inf.get("묶음") or SP.pitcher_group(w["이름"], self.season)
-        return r or ("선발" if g in ("외국인", "아시아쿼터") else "구원")
+        if r is not None and r not in ("선발", "구원", ""):   # 12-01 — 설정 NEW_PLAYERS 에 적은 역할도 확인(모르는 글자를 조용히 넘기지 않음)
+            raise ValueError(f"임시 선수 {w['이름']}({code}) — 역할 {r!r} 를 모름(선발 · 구원 · 안 적으면 모름) — 멈춤")
+        return r or ("선발" if g == "외국인" else SP.ROLE_ANY)      # 12-01 사용자 — 역할 빈칸: 외국인 투수 = 선발(11-25 규칙 그대로), 그 밖 = 모름(선발 · 구원 합친 값. 예전: 아시아쿼터 구원 — 「아시아쿼터도 선발일 수 있음」)
 
     def can_start(self, code):
         """자동 선발 순서에 넣어도 되는 임시 선수인가 — 역할이 '선발'. 11-29 사용자: 임시선수코드_2027.csv 에서 역할이 빈칸(모름)인 투수는 안 넣음."""
@@ -217,13 +223,14 @@ class Temp:
         return pd.concat([LU, pd.DataFrame(rows)], ignore_index=True)
 
     def notes(self):
-        return [f"{w['팀']} {w['구분']} {w['이름']} — 기록 없음 → 임시 선수({c}" + (f", {self.role(c)}" if w["구분"] == "투수" else "") + ")"
+        say = lambda r: "역할 모름 — 선발 · 구원 합친 값" if r == SP.ROLE_ANY else r
+        return [f"{w['팀']} {w['구분']} {w['이름']} — 기록 없음 → 임시 선수({c}" + (f", {say(self.role(c))}" if w["구분"] == "투수" else "") + ")"
                 for c, w in self.who.items()]
 
 
 def now_extra(SEA, ent, starters=(), temp=None):
     """아직 안 한 경기에 나올 선수 — (타자 코드 set, {투수 코드: (역할, 이름)}). ent = 오늘 명단(ENT_NOW), starters = 정해진 선발(역할 '선발'),
-    temp = `Temp`(임시 선수 — 투수 역할은 NEW_PLAYERS 의 역할, 없으면 외국인 · 아시아쿼터 선발 · 그 밖 구원)."""
+    temp = `Temp`(임시 선수 — 투수 역할은 NEW_PLAYERS 의 역할, 없으면 외국인 선발 · 그 밖은 역할 모름(`SP.ROLE_ANY` 선발 · 구원 합친 값) — 12-01)."""
     nm = lambda c: SEA.names.get(int(c)) or ""         # 11-28 — 네이버 경기 전 명단 이름(`RO.PREGAME_NAMES`)은 지움(7번 점검)
     bats, pits = set(), {}
     for t, e in (ent or {}).items():

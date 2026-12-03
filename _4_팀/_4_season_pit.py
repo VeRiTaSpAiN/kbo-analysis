@@ -45,6 +45,7 @@
   평균 삼진 · 볼넷 예상은 거의 그대로 — 이득은 투수 개인을 가리는 정확도.
 """
 
+import copy
 import os
 
 import numpy as np
@@ -52,11 +53,12 @@ import numpy as np
 import _4_season_sim as SS
 
 NO = SS.NO
+ROLE_ANY = "합침"       # 12-01 사용자 — 역할을 모르는 기록 없는 투수(임시 선수 역할 빈칸): 출발점 = 선발 · 구원을 합친 투수 전체 값(`_4_live_ind.Temp.role` 이 이 글자를 줌)
 
 
 def _role_rates(x):
     out = {}
-    for r, g in (("선발", x[x.pitcher_role.eq("선발")]), ("구원", x[~x.pitcher_role.eq("선발")])):
+    for r, g in (("선발", x[x.pitcher_role.eq("선발")]), ("구원", x[~x.pitcher_role.eq("선발")]), (ROLE_ANY, x)):
         g = g[g.oc.isin(SS.OUTS)]
         c = g.oc.value_counts().reindex(SS.OUTS, fill_value=0).to_numpy(float)
         out[r] = c / max(c.sum(), 1)
@@ -84,7 +86,7 @@ FOREIGN_END = set("트즈토스크드프브그르")
 ASIA_QUOTA = {"2026": {"시라카와", "스기모토", "케네디", "토다", "타케다", "타무라", "타카다", "이이무라", "쿄야마",
                        "미야지", "유토", "왕옌청", "사토시", "웰스", "데일"}}      # 2027 개막 때 그해 명단을 더할 것. 사토시(삼성) 10-23 사용자
 #   11-19 사용자 확인 — 웰스(LG 투수) · 데일(KIA 타자) 더함(호주 국적), 긴지로(SSG) · 쿠싱(한화)은 부상 대체 외국인이라 뺌(이름 규칙으로 '외국인').
-#   2026 = KIA 데일 → 시라카와 · KT 스기모토 · LG 웰스 → 케네디 · NC 토다 · SSG 타케다 · 두산 타무라 → 타카다 · 롯데 쿄야마 → 이이무라 · 삼성 미야지 → 사토시 · 키움 유토 · 한화 왕옌청
+#   2026 = KIA 데일 → 시라카와 · KT 스기모토 · LG 웰스 → 케네디 · NC 토다 · SSG 타케다 · 두산 타무라 → 타카다 · 롯데 쿄야마 → 이이무라 · 삼성 미야지 → 사토시 · 히어로즈 유토 · 한화 왕옌청
 GROUP_FIX = {("2025", "감보아"): "외국인", ("2026", "사우어"): "외국인"}   # {(시즌, 이름): '외국인' | '국내' | '아시아쿼터'} — 자동 구분이 틀린 선수(10-23 사용자)
 # 11-19 사용자 확인 — 세 글자 이름의 첫 글자가 한국 성씨와 같아 '국내' 로 잘못 묶이던 외국인 11명(2022 ~ 2026 팀별 외국인 명단을 전부 대조). 뛴 시즌마다 적음 — 다음 시즌에도 뛰면 그 시즌을 더할 것
 _FOREIGN_BY_SEASON = {"오스틴": ("2023", "2024", "2025", "2026"), "피렐라": ("2022", "2023"), "도슨": ("2023", "2024"), "마티니": ("2022",), "마틴": ("2023",),
@@ -113,13 +115,15 @@ def pitcher_group(name, season):
 
 
 def group_rates(x, season, group, role, min_n=300):
-    """그 시즌 그 집단 · 그 역할 투수들의 타석 비율(묶음) — 타석이 min_n 미만이면 None."""
+    """그 시즌 그 집단 · 그 역할 투수들의 타석 비율(묶음) — 타석이 min_n 미만이면 None. role = `ROLE_ANY` 면 선발 · 구원 타석 모두(12-01)."""
+    if role not in ("선발", "구원", ROLE_ANY):
+        raise ValueError(f"group_rates — 역할 {role!r} 를 모름(선발 · 구원 · {ROLE_ANY})")
     if not len(x):
         return None
-    g = x[x.pitcher_role.eq("선발") == (role == "선발")]
-    nm = g.groupby("pitcher_code").pitcher_name.first()
+    g = x if role == ROLE_ANY else x[x.pitcher_role.eq("선발") == (role == "선발")]
+    nm = g.groupby(SS.PIT_KEY).rec_pitcher_name.first()           # 12-02 사용자 — 결과는 기록 투수 몫(`SS.PIT_KEY`)
     codes = [c for c, n in nm.items() if pitcher_group(n, season) == group]
-    g = g[g.pitcher_code.isin(codes) & g.oc.isin(SS.OUTS)]
+    g = g[g[SS.PIT_KEY].isin(codes) & g.oc.isin(SS.OUTS)]
     if len(g) < min_n:
         return None
     c = g.oc.value_counts().reindex(SS.OUTS, fill_value=0).to_numpy(float)
@@ -154,9 +158,14 @@ def day_pitchers(pa, date):
     return out
 
 
+def day_starters(pa, date):
+    """그날 경기의 선발 투수 {코드: ('선발', 이름)} — 경기 전에 발표되는 예고 선발(① 경기 전날 · ② 당일 단계가 아는 것, 12-01 사용자). 구원으로 나온 투수는 안 들어감."""
+    return {c: v for c, v in day_pitchers(pa, date).items() if v[0] == "선발"}
+
+
 def small_group(prior, min_prior=150):
     """국내 신규 투수 첫 등판 출발점(10-23 사용자) — 전년도 상대 타자 min_prior 미만 투수들의 전년도 결과 합(역할 구분 없음)."""
-    cp = SS._counts(prior, "pitcher_code")
+    cp = SS._counts(prior, SS.PIT_KEY)                     # 12-02 — 기록 투수
     sm = [v for v in cp.values() if v.sum() < min_prior]
     if not sm:
         return None
@@ -165,7 +174,7 @@ def small_group(prior, min_prior=150):
 
 
 def pit_vectors(prior, cur, k_pit, k_blend_pit, k_role=None, season=None, new_start=True, prior2=None, w2=0.0, k_comp=None,
-                first_start=None, extra=None, rule=None, lam=0.65, k_item=None, k_base=300, prior_more=(), gbase=None):
+                first_start=None, extra=None, rule=None, lam=0.65, k_item=None, k_base=300, prior_more=(), gbase=None, role_src=None):
     """투수 벡터 {코드: (벡터, 올해 타석, 전년도 타석)} — 주 역할의 리그(전년도, 없으면 올해 전날까지) 쪽으로.
     k_role = {'선발': (K_PIT, K_BLEND_PIT), '구원': (…)} 를 주면 주 역할마다 다른 세기(10-16).
     new_start(10-16): 전년도 기록이 없는 투수의 출발점 — 외국인 · 아시아쿼터는 '전년도 같은 집단 · 같은 역할 투수 묶음'(전년도 그 묶음
@@ -188,19 +197,22 @@ def pit_vectors(prior, cur, k_pit, k_blend_pit, k_role=None, season=None, new_st
         반올림한 것이라 조금 부풀려짐, 공정한 값은 위 +209). 타자 항목별(BAT_K_ITEM)과 같이 +342 ± 29. 보정 기울기 삼진 1.16 → 1.00 · 단타 0.89 → 1.00 · 장타 0.63 → 0.96 · 땅볼 1.13 → 0.97.
         뜻: 삼진 · 땅볼 · 볼넷은 투수 본인 것, 피안타 · 피홈런은 거의 리그 값(DIPS).
     gbase(11-17 사용자, 설정 GROUP_BASE — `GroupBase.pit`): 외국인 · 아시아쿼터 · 신인 투수는 역할 리그(· 새 외국인 묶음 · 첫 등판 소표본 집단) 대신
-      '전년도 같은 묶음 · 같은 역할 투수들의 전년도 결과' 쪽으로(국내 기존 투수는 그대로). 설명 `GroupBase`."""
+      '전년도 같은 묶음 · 같은 역할 투수들의 전년도 결과' 쪽으로(국내 기존 투수는 그대로). 설명 `GroupBase`.
+    role_src(11-30 사용자) = (전년도, 올해 전날까지, 전전년도) **흐름용** 타석표 — 주 역할(선발 타석 − 구원 타석)은 실제 있었던 등판을 세는 것이라
+      배우는 재료에서 뺀 줄(`엔진제외_범위` 경기째 · 등판전부)도 셈. 안 주면 prior · cur · prior2 로(예전과 같음)."""
     LR = _role_rates(prior if len(prior) else cur)
     use2 = prior2 is not None and len(prior2) and w2
-    role = main_role(prior, cur, prior2 if use2 else None)
-    cp, cc = SS._counts(prior, "pitcher_code"), SS._counts(cur, "pitcher_code")
+    rp_, rc_, r2_ = role_src if role_src is not None else (prior, cur, prior2)
+    role = main_role(rp_, rc_, r2_ if use2 else None)
+    cp, cc = SS._counts(prior, SS.PIT_KEY), SS._counts(cur, SS.PIT_KEY)        # 12-02 사용자 — 투수 결과는 기록 투수(`SS.PIT_KEY`) · 주 역할(위 role)은 던진 투수 흐름 그대로
     if use2:
         cp = dict(cp)
-        for code, c2 in SS._counts(prior2, "pitcher_code").items():
+        for code, c2 in SS._counts(prior2, SS.PIT_KEY).items():
             cp[code] = cp[code] + w2 * c2 if code in cp else w2 * c2
-    names = cur.groupby("pitcher_code").pitcher_name.first().to_dict() if len(cur) else {}
+    names = cur.groupby(SS.PIT_KEY).rec_pitcher_name.first().to_dict() if len(cur) else {}
     decay = rule == "감쇠"
     if decay:                                              # 11-11 — 해마다 따로(무게 lam ⁿ): 1년 전 = prior, 2 · 3 · 4년 전 = prior_more
-        hist = [SS._counts(prior, "pitcher_code")] + [SS._counts(x, "pitcher_code") for x in prior_more]
+        hist = [SS._counts(prior, SS.PIT_KEY)] + [SS._counts(x, SS.PIT_KEY) for x in prior_more]
         kv_ = SS.k_items(k_base, k_item)
     ps = str(int(season) - 1) if season else None
     pool = {}
@@ -223,11 +235,13 @@ def pit_vectors(prior, cur, k_pit, k_blend_pit, k_role=None, season=None, new_st
         r = first[int(code)][0] if int(code) in first else role.get(int(code), "구원")
         if decay and int(code) not in first and int(code) not in role and extra and int(code) in ex_role:
             r = ex_role[int(code)]                         # 11-11 — 3 · 4년 전 기록만 있는 투수(1 · 2년 전 · 올해 없음): 주 역할을 못 정하므로 그날 역할
-        Lr = LR[r]
+        if r not in LR:                                    # 12-01 — 모르는 역할 글자는 조용히 구원으로 읽지 않음
+            raise ValueError(f"pit_vectors — 투수 {code} 의 역할 {r!r} 를 모름(선발 · 구원 · {ROLE_ANY})")
+        Lr = LR[r]                                         # 역할 `ROLE_ANY`(12-01 사용자 — 역할 모르는 기록 없는 투수) = 선발 · 구원을 합친 투수 전체
         if int(code) in first:
             if G_first is not None and pitcher_group(names[code], season) == "국내":
                 Lr = G_first
-        kp, kb = k_role[r] if k_role else (k_pit, k_blend_pit)
+        kp, kb = k_role.get(r, (k_pit, k_blend_pit)) if k_role else (k_pit, k_blend_pit)      # 12-01 — 역할 `ROLE_ANY` 는 k_role 에 없음 → 역할 구분 없는 세기(감쇠 규칙은 kp · kb 를 안 씀)
         if not n0 and new_start and season and code in names:
             grp = pitcher_group(names[code], season)
             if grp in ("외국인", "아시아쿼터"):
@@ -272,23 +286,26 @@ class GroupBase:
       국내 기존까지 묶음(나이대 · 직전 성적)으로 바꾸면 손해(국내 −15 · −17, 성적 묶음은 본인 기록과 겹침). 나이 조건 없이 신인을 고르면 투수 +50."""
     K = 2000
 
-    def __init__(self, pa_m, season, birth=None):
+    def __init__(self, pa_m, season, birth=None, flow=None):
         self.season = str(season)
         self.birth = birth or {}
         x = pa_m[pa_m.oc.isin(SS.OUTS)]
         self.x = x
+        self.xf = x if flow is None else flow[flow.oc.isin(SS.OUTS)]      # 11-30 — 흐름용(신인 판정의 누계 타석 · 이닝은 실제 있었던 일을 셈 — 재료에서 뺀 줄도 포함)
         self.bnames = x.groupby("batter_code").batter_name.first().to_dict()
-        self.pnames = x.groupby("pitcher_code").pitcher_name.first().to_dict()
+        self.pnames = {**x.groupby("pitcher_code").pitcher_name.first().to_dict(),
+                       **x.groupby(SS.PIT_KEY).rec_pitcher_name.first().to_dict()}      # 12-02 — 던진 투수 · 기록 투수 이름 모두(한쪽에만 나오는 코드도 묶음 판정이 '국내' 로 새지 않게)
         self._car = {}
         self._lab = {}
         self.fix = {}          # 11-17 — {코드: 묶음} 직접 정함(7번 명단 파일 '묶음' 칸 — 기록에 없는 새 선수 · 임시 선수). 비면 자동 판정
         p = str(int(self.season) - 1)
         self.tb = self._targets("b", p)
         self.tp = {r: self._targets("p", p, r) for r in ("선발", "구원")}
+        self.tp[ROLE_ANY] = self._targets("p", p, None)      # 12-01 사용자 — 역할 모르는 기록 없는 투수: 같은 묶음의 선발 · 구원 타석 모두(기준 = 전년도 투수 전체)
 
     def _career(self, kind, s):
         if (kind, s) not in self._car:
-            y = self.x[self.x.season.astype(str) < s]
+            y = self.xf[self.xf.season.astype(str) < s]
             if kind == "b":
                 c = y.groupby("batter_code").size()
             else:
@@ -316,7 +333,7 @@ class GroupBase:
             y = y[y.pitcher_role.eq("선발") == (role == "선발")]
         if not len(y):
             return {}
-        col, nmc = ("batter_code", "batter_name") if kind == "b" else ("pitcher_code", "pitcher_name")
+        col, nmc = ("batter_code", "batter_name") if kind == "b" else (SS.PIT_KEY, "rec_pitcher_name")      # 12-02 — 투수 결과는 기록 투수
         o = y.oc.map(SS.IDX).to_numpy()
         allv = np.bincount(o, minlength=NO).astype(float)
         L = allv / allv.sum()
@@ -342,7 +359,9 @@ class GroupBase:
         return self._pick(self.tb, self.label("b", code, name, self.season))
 
     def pit(self, code, name=None, role="구원"):
-        return self._pick(self.tp.get(role, {}), self.label("p", code, name, self.season))
+        if role not in self.tp:                              # 12-01 — 모르는 역할 글자면 기준점이 조용히 사라지던 것 → 멈춤
+            raise ValueError(f"GroupBase.pit — 투수 {code} 의 역할 {role!r} 를 모름({' · '.join(self.tp)})")
+        return self._pick(self.tp[role], self.label("p", code, name, self.season))
 
 
 POS_MIN_BAT = 30     # 타자로 이만큼 이상 나온 선수가 투수로 나온 타석 = 야수 등판(10-16 사용자: 분석에서 뺌)
@@ -382,7 +401,7 @@ class RosterExtra:
     그 날짜 경기가 ROS 에 없으면(아직 안 한 경기 — 7번 5 · 6부) now_bats · now_pits(오늘 명단 · 정해진 선발은 역할 '선발').
     기록 있는 선수의 벡터는 그대로 — 벡터가 없던 선수만 생김(타자 = BAT_NEW_START 집단, 투수 = PIT_FIRST_START 출발점)."""
 
-    def __init__(self, ROS, now_bats=(), now_pits=None):
+    def __init__(self, ROS, now_bats=(), now_pits=None, min_roster=25):
         x = ROS[["날짜", "code", "구분", "이름"]]
         self.by = {}
         for d, g in x.groupby(x.날짜.astype(str).str[:10]):
@@ -390,6 +409,16 @@ class RosterExtra:
             pp = g[g.구분 == "투수"]
             self.by[d] = (b, {int(c): ("구원", str(n)) for c, n in zip(pp.code, pp.이름)})
         self.now_bats, self.now_pits = set(int(c) for c in now_bats), dict(now_pits or {})
+        # 12-01 사용자 — ① 경기 전날 단계용: 팀마다 날짜별 명단(같은 날 더블헤더는 첫 경기). min_roster = 이보다 적은 명단(원본이 덜 받힌 경기)은 '직전 경기'로 안 씀(`_4_roster.MIN_ROSTER` 와 같은 값)
+        self.min = int(min_roster)
+        self.by_team = {}
+        if "팀" in ROS.columns:
+            y = ROS[["game_id", "날짜", "팀", "code", "구분", "이름"]].sort_values(["날짜", "game_id"], kind="mergesort")
+            for (d, t), g in y.groupby([y.날짜.astype(str).str[:10], "팀"], sort=True):
+                g = g[g.game_id == g.game_id.iloc[0]]
+                pp = g[g.구분 == "투수"]
+                self.by_team.setdefault(t, {})[d] = (set(int(c) for c in g[g.구분 == "타자"].code), {int(c): ("구원", str(n)) for c, n in zip(pp.code, pp.이름)})
+        self.days = SS.hand_days(ROS) if "투타" in ROS.columns else None      # 12-01 — 명단 투타 글자의 날짜별 기록(`SS.Season._side_keys` 가 그 날짜 전 손 표에 씀)
         # 11-26 — 명단 '양타' 선수. 11-27 — 시즌별 표 {선수: ((시즌, 손), …)}(`SS.switch_table`). 명단표에 투타 칸이 없으면(옛 표) None — `Season.state` 가 멈춤
         self.sw = SS.switch_table(ROS) if "투타" in ROS.columns else None
 
@@ -399,8 +428,36 @@ class RosterExtra:
             raise KeyError("경기별명단에 '투타' 칸이 없습니다 — 11-26 뒤의 `_4_roster.build` 로 다시 만든 명단표가 필요합니다")
         return SS.switch_at(self.sw, season)
 
-    def get(self, date):
-        return self.by.get(str(date)[:10], (self.now_bats, self.now_pits))
+    def get(self, date, stage=None):
+        """그 날짜 1군 명단 (타자 코드 set, {투수 코드: (역할, 이름)}). stage 1(① 경기 전날, 12-01 사용자) = 그날 경기하는 팀마다 **그 팀 직전 경기 명단**(같은 해, 명단이 min 명 이상인 경기)
+        — 당일 등록 · 말소를 모르는 명단. 그 해 직전 경기가 없는 팀(개막전)은 그날 명단. 그 날짜 경기가 명단표에 없으면(아직 안 한 경기) 단계와 무관하게 now_bats · now_pits
+        (노트북이 그 단계에 맞는 명단을 넣음 — 7번)."""
+        d = str(date)[:10]
+        if stage != 1 or d not in self.by:
+            return self.by.get(d, (self.now_bats, self.now_pits))
+        if not self.by_team:
+            raise KeyError("경기별명단에 '팀' 칸이 없어 직전 경기 명단을 만들 수 없습니다(STAGE 1)")
+        b, p = set(), {}
+        for t, dd in self.by_team.items():
+            if d not in dd:
+                continue
+            prev = [x for x in dd if x < d and x[:4] == d[:4] and len(dd[x][0]) + len(dd[x][1]) >= self.min]
+            src = dd[max(prev)] if prev else dd[d]
+            b |= src[0]; p.update(src[1])
+        return b, p
+
+
+def staged(SEA, stage, day_bat=None):
+    """시즌 재료의 그 단계 사본(12-01 사용자) — 같은 표 · 같은 재료를 가리키고 설정에 STAGE 만 넣음(1 = ① 경기 전날 · 2 = ② 경기 당일).
+    설정이 달라져 경기마다 저장하는 결과의 열쇠 · 동시 계산의 날짜 재료가 단계마다 따로 잡힘. day_bat = 그 단계의 대주자 벤치 명단(`_3_pinch_run.day_bat(ENT_OF.staged(단계), …)`)."""
+    if stage not in (1, 2):
+        raise ValueError(f"staged — 단계는 1 또는 2: {stage!r}")
+    o = copy.copy(SEA)
+    o.cfg = {**SEA.cfg, "STAGE": stage}
+    o.day_bat = day_bat                                    # 안 주면 None(원래 재료의 당일 명단 벤치를 물려받지 않게 — 대주자 규칙을 켰으면 꼭 줄 것)
+    if day_bat is None and SEA.cfg.get("PINCH_RUN") and getattr(SEA, "day_bat", None) is not None:
+        raise ValueError("staged — 대주자 규칙(PINCH_RUN)을 켠 재료는 그 단계의 벤치 명단(day_bat)을 넘겨야 합니다")
+    return o
 
 
 class Season(SS.Season):
@@ -413,20 +470,63 @@ class Season(SS.Season):
         super().__init__(pa, season, prior, cfg)
         self._sw_from = None                                 # 11-26 — 명단 '양타'를 손 표에 넣은 RosterExtra(`state` 가 한 번만 적용). 처음부터 칸을 둠(날짜 재료 지문이 중간에 안 바뀌게)
         self.pos_codes = pos_pitch_codes(_before(pa, season))      # 11-26 — 그 시즌 전 타석 수로 가름(뒤 시즌 · 그 시즌 뒤 날짜가 안 들어가게)
-        self.pa_m = pa[~odd_mask(pa, before=season)]      # 야수 등판 · 투수 타격 타석 뺌
+        # 11-30 사용자 — 틀을 둘로: pa_f = 흐름용(야수 등판 · 투수 타격 타석만 뺌 — 구원 등판 횟수 · 그날 나온 선수 · 주 역할 · 강판 표(안에서 따로 거름)),
+        #   pa_m = 배우는 재료(거기서 `엔진제외_범위` 경기째 · 등판전부 줄도 뺌 — 선수 벡터 · 리그 평균 · 전이 · 고의4구 · 좌우 · 맞대결 · 묶음 기준점)
+        self.pa_f = pa[~odd_mask(pa, before=season)]
+        self.prior_f = self.pa_f[self.pa_f.season == prior]
+        self.prior2_f = self.pa_f[self.pa_f.season == str(int(prior) - 1)]
+        self.pa_m = SS.mat(self.pa_f)
         self.prior_m = self.pa_m[self.pa_m.season == prior]
         self.prior2_m = self.pa_m[self.pa_m.season == str(int(prior) - 1)]      # 전전년도(10-17, 투수만)
         self.prior_more_m = [x for x in (self.pa_m[self.pa_m.season == str(int(prior) - k)] for k in (1, 2, 3)) if len(x)]   # 11-09 — 2 · 3 · 4년 전(타자 감쇠 규칙용)
         self.T = SS.transitions(self.prior_m, cfg["ERRORS_AS_OUTS"])
         self.q = SS.ibb_rates(self.prior_m)
-        self.pull = SS.pull_table(self.prior_m)
+        self.pull = SS.pull_table(self.prior_f)              # 강판 표는 안에서 거름(투구수만까지)
         env_seasons = [str(int(prior) - i) for i in range(cfg["ENV_YEARS"])]
         self.E = SS.env(self.pa_m[self.pa_m.season.isin(env_seasons)])
         self.gb = None
         if cfg.get("GROUP_BASE"):                          # 11-17 — 외국인 · 아시아쿼터 · 신인 묶음 기준점(생년 = `결과/선수_생년.csv`, 없는 선수는 원본에서 채움)
             import _paths
             import _4_birth as BIRTH
-            self.gb = GroupBase(self.pa_m, season, BIRTH.fill(pa, getattr(_paths, "RAW", None), os.path.join(_paths.OUT, BIRTH.FILE)))
+            self.gb = GroupBase(self.pa_m, season, BIRTH.fill(pa, getattr(_paths, "RAW", None), os.path.join(_paths.OUT, BIRTH.FILE)), flow=self.pa_f)
+
+    def _day_bat_codes(self, date, st="설정"):
+        """`SS.Season._day_bat_codes` 와 같고 흐름용 틀(pa_f — 야수 등판 · 투수 타격 타석을 뺀 표)에서 읽음. st 를 주면 그 단계로(안 주면 설정 STAGE)."""
+        st = SS.stage_of(self.cfg) if st == "설정" else st
+        return SS.day_batters(self.pa_f, date) if st is None else (SS.day_lineup(self.pa_f, date) if st == 2 else ())
+
+    def start_codes(self, date, st):
+        """그 단계에서 '출발 벡터를 받을 수 있는 선수 묶음' (타자 코드 set, {투수 코드: (역할, 이름)}) — 그날 명단(단계별) + 그날 타자 · 투수(단계별). `state` 가 이 묶음을 벡터 함수에 넘김.
+          없음 = 그날 명단 + 그날 실제로 나온 타자 · 투수 / 2 = 그날 명단 + 발표 라인업 + 선발 / 1 = 그 팀 직전 경기 명단 + 예고 선발.
+        12-01 사용자 — 시즌 재료에 `day_known`({날짜: (단계, 발표 라인업 타자 코드, {예고 선발 코드: ('선발', 이름)})} — 7번 날짜별이 날짜 표에서 읽어 붙임)이 있으면
+          ① ② 는 타석표의 그날 줄(실제 선발 · 실제 라인업)을 읽지 않고 그 값만 씀(① = 예고 선발만 · ② = 발표 라인업 + 선발). 그 날짜가 없거나 다른 단계의 값이면 멈춤.
+          `day_known` 이 없는 재료(3번 — 날짜 표 없이 지난 시즌을 굴림)는 타석표의 그날 선발 · 선발 라인업을 발표된 것으로 봄(예전과 같음)."""
+        c = self.cfg
+        ext = getattr(self, "extra", None) if c.get("ROSTER_START") else None
+        rb, rp = ext.get(date, st) if ext is not None else (set(), {})
+        known = getattr(self, "day_known", None)
+        if st is not None and known is not None:
+            d = str(date)[:10]
+            if d not in known:
+                raise ValueError(f"start_codes — {d} 의 예고 선발 · 발표 라인업(day_known)이 없습니다(단계 {st})")
+            ks, kb, kp = known[d]
+            if ks != st:                                     # 값은 단계마다 다름(① 은 라인업이 빔) — 다른 단계의 값을 조용히 쓰지 않게
+                raise ValueError(f"start_codes — {d} 의 day_known 은 단계 {ks} 의 값인데 단계 {st} 로 불렸습니다")
+            return set(int(x) for x in (kb if st == 2 else ())) | set(rb), {**rp, **kp}
+        day_p = day_pitchers(self.pa_f, date) if st is None else day_starters(self.pa_f, date)
+        return set(int(x) for x in self._day_bat_codes(date, st)) | set(rb), {**rp, **day_p}
+
+    def state_stage(self, date, stage):
+        """설정 STAGE 와 무관하게 그 단계(없음 · 1 · 2)의 날짜 재료 — 같은 시즌 재료를 가리키는 사본에 단계만 바꿔 `state` 를 부름."""
+        if stage not in SS.STAGES:
+            raise ValueError(f"state_stage — 단계는 1 · 2 또는 없음: {stage!r}")
+        if SS.stage_of(self.cfg) == stage:
+            return self.state(date)
+        o = copy.copy(self)
+        o.cfg = {k: v for k, v in self.cfg.items() if k != "STAGE"}
+        if stage is not None:
+            o.cfg["STAGE"] = stage
+        return Season.state(o, date)
 
     def state(self, date):
         c = self.cfg
@@ -435,12 +535,14 @@ class Season(SS.Season):
             self.set_switch(ext0.switch_of(self.season))
             self._sw_from = ext0
         cur = self.pa_m[(self.pa_m.season == self.season) & (self.pa_m.game_date < date)]
+        cur_f = self.pa_f[(self.pa_f.season == self.season) & (self.pa_f.game_date < date)]      # 11-30 — 흐름용
         ext = getattr(self, "extra", None) if c.get("ROSTER_START") else None      # 10-24 — 그날 1군 명단(RosterExtra)
-        rb, rp = ext.get(date) if ext is not None else (set(), {})
+        st = SS.stage_of(c)                                  # 12-01 사용자 — 명단 단계(없음 = 그날 실제로 나온 선수까지 · 2 = 당일 엔트리 + 발표 라인업 + 선발 · 1 = 직전 경기 엔트리 + 예고 선발)
+        xb, xp = self.start_codes(date, st)                  # 출발 벡터를 받을 수 있는 선수 묶음(단계별 — `start_codes`)
         V = SS.vectors(self.prior_m, cur, c["K_BAT"], c["K_PIT"], c["K_BLEND"], c.get("K_BLEND_PIT"),
                        c.get("MIN_PRIOR_PA", 0), c.get("K_NEW"), c.get("MIN_CUR_PA", 0),
                        c.get("BAT_NEW_START"),
-                       sorted(set(int(b) for b in SS.day_batters(self.pa_m, date)) | set(rb)) if c.get("BAT_NEW_START") else (),
+                       sorted(xb) if c.get("BAT_NEW_START") else (),
                        new_base=c.get("BAT_NEW_BASE"),                  # 11-08 — 전년도 150타석 미만 타자 기준점(3번 설정, 없으면 예전 그대로)
                        prior_more=self.prior_more_m, bat_rule=c.get("BAT_RULE"), bat_lam=c.get("BAT_LAM", 0.7), bat_k=c.get("BAT_K_DECAY", 150),   # 11-09 — 타자 감쇠 규칙(3번 설정 BAT_RULE, 없으면 예전 그대로)
                        bat_k_item=c.get("BAT_K_ITEM"),                    # 11-11 — 타자 항목별 세기(3번 설정, 없으면 숫자 하나)
@@ -450,14 +552,19 @@ class Season(SS.Season):
                                    season=self.season, new_start=c.get("PIT_NEW_START", True),
                                    prior2=self.prior2_m, w2=c.get("PIT_W2", 0.0), k_comp=c.get("PIT_K_COMP"),
                                    first_start=c.get("PIT_FIRST_START"),
-                                   extra={**rp, **day_pitchers(self.pa_m, date)} if c.get("PIT_FIRST_START") else None,
+                                   extra=xp if c.get("PIT_FIRST_START") else None,
                                    rule=c.get("PIT_RULE"), lam=c.get("PIT_LAM", 0.65), k_item=c.get("PIT_K_ITEM"), k_base=c.get("PIT_K_DECAY", 300),
                                    prior_more=self.prior_more_m,          # 11-11 — 투수 감쇠 규칙 · 항목별 세기(3번 설정 PIT_RULE, 없으면 예전 그대로)
-                                   gbase=self.gb.pit if self.gb is not None else None)   # 11-17 — 외국인 · 아시아쿼터 · 신인 묶음 기준점(GROUP_BASE)
+                                   gbase=self.gb.pit if self.gb is not None else None,   # 11-17 — 외국인 · 아시아쿼터 · 신인 묶음 기준점(GROUP_BASE)
+                                   role_src=(self.prior_f, cur_f, self.prior2_f))        # 11-30 — 주 역할은 흐름(재료에서 뺀 등판도 셈)
         if c.get("NO_K1B"):
             V = SS.fold_k1b(V)                                # 11-10 — 낫아웃 출루는 시뮬에서 없음(설정 NO_K1B)
         H = SS.h2h(self.prior_m, cur)
         if c.get("NO_K1B"):
             H = SS.fold_k1b_h2h(H)                            # 11-11 — 맞대결 기록의 낫아웃 출루도 삼진으로(안 접으면 맞대결을 섞을 때 조금 되살아남)
-        return {"cur": cur, "V": self._side_keys(V, date), "H": H, "pl": SS.pitch_lists(self.prior_m, cur),
-                "freq": SS.relief_freq(self.prior_m, cur)}
+        out = {"cur": cur, "V": self._side_keys(V, date), "H": H, "pl": SS.pitch_lists(self.prior_f, cur_f),      # 옛 표본(안에서 거름)
+               "freq": SS.relief_freq(self.prior_f, cur_f)}                                                       # 11-30 — 구원 등판 횟수 = 흐름
+        # 12-01 사용자 — 'pre' 칸: 이 날짜 재료가 다른 단계의 재료와 같은 선수 묶음인가(같으면 그 단계 계산에 이 재료를 그대로 씀 — `SS.pre_state` · `post_state`).
+        #   단계 없음(③)이면 ② 와 견줌(경기 전 굴림용), 단계가 있으면 ③ 과 견줌(진단 · 복기용). 2026 정규시즌: ② 와 ③ 은 1,440 팀-날짜 중 1개만 다름(12-01 셈).
+        out["same"] = (xb, xp) == self.start_codes(date, 2 if st is None else None)
+        return out

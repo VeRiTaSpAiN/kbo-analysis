@@ -104,7 +104,7 @@ def _order_last_full(players, x, k=LAST_FULL_K):
             return [c if c is not None else rest.pop(0) for c in base], str(y.날짜.iloc[0])
     return None, None
 REST_K = 3            # '휴식 경기' = 시즌 선발 상위 9명 중 이만큼 이상 빠진 경기
-TEAM_CODE = {"LG": "LG", "한화": "HH", "KIA": "HT", "두산": "OB", "롯데": "LT", "삼성": "SS", "SSG": "SK", "NC": "NC", "KT": "KT", "키움": "WO"}
+TEAM_CODE = {"LG": "LG", "한화": "HH", "KIA": "HT", "두산": "OB", "롯데": "LT", "삼성": "SS", "SSG": "SK", "NC": "NC", "KT": "KT", "히어로즈": "WO"}
 FIELD = (2, 3, 4, 5, 6, 7, 8, 9)
 
 

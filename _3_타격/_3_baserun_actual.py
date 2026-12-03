@@ -70,6 +70,10 @@ from _1_namecheck import code_str
 from _3_engine import OutsOR, AdvParams
 import _3_kbo_offense as _O
 
+# 12-02 사용자 — 2-0 · 3-0 · 3-1 카운트의 고의4구는 투수 볼넷 — 감독 거르기(고의4구 항목 `ibb`)의 성공에서 뺌(기회는 그대로).
+#   정본은 `_4_season_sim.IBB_AS_BB` — 이 값은 사본(층이 낮은 이 모듈이 엔진 모듈을 import 하지 않게). 다르면 `_4_season_run` 이 import 때 멈춤
+IBB_AS_BB = ((2, 0), (3, 0), (3, 1))
+
 # 대주자 교체 문구 (subs). _3_reach_runs 와 같은 형식.
 _PINCH = re.compile(r"^[1-3]루주자\s+(?P<old>.+?)\s*:\s*대주자\s+(?P<new>.+?)\s*\(으\)로 교체")
 
@@ -174,6 +178,8 @@ def build_pa_table(p):
         "on_2b": np.nan_to_num(col(first, "on_2b", num=True)).astype(int),
         "on_3b": np.nan_to_num(col(first, "on_3b", num=True)).astype(int),
         "pa_result": pd.Series(col(last, "pa_result")).fillna("").values,
+        "balls": np.nan_to_num(col(last, "balls", num=True)).astype(int),        # 12-02 — 타석 결과 줄 카운트(고의4구를 볼넷으로 셀 때)
+        "strikes": np.nan_to_num(col(last, "strikes", num=True)).astype(int),
         "runner_moves": pd.Series(col(last, "runner_moves")).fillna("").values,
     })
     pa["batter_code"] = (code_str(last["batter_code"].values).fillna("").values
@@ -209,7 +215,7 @@ def attach_runners(pa):
     바꾼다 — 그 타석에 출루한 타자의 대주자(같은 행에 적힘)면 다음 타석 전에.
     대주자의 코드는 그 경기 타석이 없어, 같은 표 안에서 '같은 시즌 · 같은 팀 · 같은 이름' 의
     타자 코드가 하나뿐이면 그 코드를 씁니다(3시즌 코드 없는 주자 7,372 중 7,327). 그 팀 · 시즌에
-    타석이 없거나 같은 팀 · 시즌 동명이인(2025 삼성 김태훈 · 키움 이주형 …)이면 None.
+    타석이 없거나 같은 팀 · 시즌 동명이인(2025 삼성 김태훈 · 히어로즈 이주형 …)이면 None.
     """
     pa = pa.sort_values(["game_id", "inning", "half", "pa_no"]).reset_index(drop=True)
     cur, cur_c, pend = {}, {}, {}
@@ -457,8 +463,8 @@ def opportunities(pa, extra=False):
             "item": "ibb", "runner": sub["batter"].values,
             "runner_code": _codes_of(sub["batter_code"]),
             "team": sub["bat_team"].values, "outs": sub["outs"].values,
-            "ok": sub["pa_result"].astype(str).str.contains("고의4구", regex=False)
-                     .astype(int).values}))
+            "ok": (sub["pa_result"].astype(str).str.contains("고의4구", regex=False).values         # 12-02 사용자 — 2-0 · 3-0 · 3-1 은 볼넷(거르기 아님)
+                   & ~np.array([(b, s) in IBB_AS_BB for b, s in zip(sub["balls"], sub["strikes"])], dtype=bool)).astype(int)}))
     out = pd.concat(rows, ignore_index=True)
     out["runner_code"] = pd.Series([code_or_none(c) for c in out["runner_code"]], index=out.index, dtype=object)
     return out[out["runner"].notna()].reset_index(drop=True)

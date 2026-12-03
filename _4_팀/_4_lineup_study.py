@@ -69,6 +69,7 @@ class Study:
 
     # ---- 리그 평균 투수의 좌 · 우 비율
     def _hand_share(self, PA):
+        PA = SS.mat(PA)                                              # 11-30 — 배우는 재료(엔진 제외 줄 뺌)
         x = PA[PA.season == self.season]
         hb = x.batter_code.map(self.SEA.hb).fillna("R").to_numpy()
         hp = x.pitcher_code.map(self.SEA.hp).fillna("R").to_numpy()
@@ -248,7 +249,10 @@ def stage(ST, codes9, folder, key0, plat=True, stadium=None, gidp=True, run=True
 
 
 def state_freq(PA, season):
-    """그 시즌 리그 전체 타석의 시작 상태(24) 빈도 — 12부 아웃카운트 요약의 가중치."""
+    """그 시즌 리그 전체 타석의 시작 상태(24) 빈도 — 12부 아웃카운트 요약의 가중치.
+    11-30 사용자 — 엔진 제외 판정표의 '경기째' 경기만 통째로 뺌(4번 득점 가치와 같은 기준 — 등판 단위는 둠). 칸이 없는 옛 타석표면 멈춤."""
+    SS.need_cols(PA, "state_freq")
+    PA = PA[PA[SS.EXC_COL] != SS.VER.EXC_GAME]
     s0 = PA.loc[PA.season == str(season), "s0"].astype(int)
     return np.bincount(s0[s0 < 24], minlength=24).astype(float)
 

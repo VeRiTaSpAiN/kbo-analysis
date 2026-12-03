@@ -31,6 +31,8 @@
                            반이닝의 남은 주자 포함)
               주루 아웃     도루실패·견제사·폭투/포일 사이 진루실패·주루사(안타·뜬공
                            때 더 가다 아웃, 타구맞음, 공과). **언제 죽었든 잔루**
+              대주자 주루 아웃  (12-03 사용자) 대주자가 들어온 뒤 대주자가 죽은 주루 아웃(도루실패 · 견제사 · 주루사).
+                           팀 잔루에는 들어가지만 ② 타자 표에서는 처음 나간 타자의 잔루에서 빼고 칸을 따로 둠.
   타점 기회  타석 **시작** 때 주자가 한 명이라도 있던 타석. 분석 기준과 같게
            희생 시도(주자 있고 2아웃 전 번트)·고의4구·타격방해는 뺍니다(4루타 = 그라운드홈런은 넣음, 10-12).
   타점 타석  그 기회에서 타점이 1점 이상 난 타석 수. 타점은 공식 규칙대로 —
@@ -84,7 +86,8 @@ BASE_OF = {"1B": 1, "BB": 1, "HBP": 1, "ROE": 1, "FC": 1, "CI": 1, "2B": 2, "3B"
 KEEP_ON_THIRD_OUT = {"1B", "2B", "3B", "BB", "HBP", "CI"}
 
 ERASE_KINDS = ["병살타", "땅볼·야수선택"]          # 지워짐 (타자의 타구로)
-RUNOUT_KINDS = ["도루·견제", "주루사"]               # 잔루 중 주루 아웃
+PINCH_OUT = "대주자 주루 아웃"                        # 12-03 사용자 — 대주자가 들어온 뒤의 주루 아웃(도루 실패 · 견제사 · 주루사)은 처음 나간 타자의 잔루가 아니라 따로 셈
+RUNOUT_KINDS = ["도루·견제", "주루사", PINCH_OUT]     # 잔루 중 주루 아웃
 LOB_KINDS = ["이닝 종료"] + RUNOUT_KINDS
 
 
@@ -246,6 +249,8 @@ def classify(raw):
                  np.where((t.끝상태 == "아웃") & t.아웃유형.isin(ERASE_KINDS), "지워짐", "잔루"))
     t["세부"] = np.where(t.결과 == "득점", "",
                  np.where(t.끝상태 == "남음", "이닝 종료", t.아웃유형))
+    pin = (t.결과 == "잔루") & t.세부.isin(["도루·견제", "주루사"]) & (t.대주자.fillna("") != "")      # 12-03 사용자 — 대주자가 죽은 주루 아웃
+    t.loc[pin, "세부"] = PINCH_OUT
     return t.reset_index(drop=True), X.reset_index(drop=True)
 
 
@@ -331,6 +336,9 @@ def by_batter(T, X, pa):
         t[f"잔루_{k}"] = T[(T.결과 == "잔루") & (T.세부 == k)].groupby(key).size().reindex(t.index).fillna(0).astype(int)
     for k in ERASE_KINDS:
         t[f"지워짐_{k}"] = T[(T.결과 == "지워짐") & (T.세부 == k)].groupby(key).size().reindex(t.index).fillna(0).astype(int)
+    # 12-03 사용자 — 대주자 주루 아웃은 그 타자의 잔루에서 빼고 칸을 따로(출루 = 득점 + 잔루 + 지워짐 + 대주자 주루 아웃). 팀 표(①)의 잔루에는 그대로 들어감
+    t = t.rename(columns={f"잔루_{PINCH_OUT}": PINCH_OUT})
+    t["잔루"] = t["잔루"] - t[PINCH_OUT]
     t["득점률%"] = (t.득점 / t.출루 * 100).round(2)
     t = t.reset_index()
     code = _nc.code_str(pa.batter_code).values

@@ -11,6 +11,11 @@ RE 표 = 2번 13부(그 시즌 리그 RE24 표 — `_3_re24`). (10-16 은 엔진
 합          = 타격 + 주루. 승리 = 합 ÷ 그 시즌 1승당 득점(11-14 사용자 '시즌별로' — `runs_per_win`).
               1승당 득점 = 4r ÷ x, r = 그 시즌 리그 팀당 경기당 득점, x = (2r)^0.287 (Pythagenpat).
               11-14 전에는 시즌과 상관없이 10.4(2026 값, 10-16)로 나눴음.
+대주자 주루(12-03 사용자 — 겹쳐 세지 않음): 대주자가 나가 있는 동안의 주루 기회는 **모두** 선수 몫에서 뺌 — 2번 54부(대주자 득점 나누기)의 도루 몫 · 발 몫이 맡음.
+              처음(12-03 셋째 답)에는 도루(시도 · 성공 · 실패)만 뺐고, 12-03 넷째 답으로 안타 때 한 베이스 더(단타 1→3 · 단타 2→홈 · 2루타 1→홈) ·
+              태그업 · 땅볼 진루 · 그 주루사(*_outc)도 뺌(54부 발 몫과 겹치지 않게).
+              리그 기대(같은 아웃의 성공률 · 시도율)는 그대로 전 주자로 셈. 대주자 = 그 타순 자리에 대주자로 들어와 아직 타석에 서지 않은 주자
+              (`_3_baserun_actual.attach_runners` 와 같은 자리 따라가기).
 """
 
 import numpy as np
@@ -18,6 +23,9 @@ import pandas as pd
 
 import _3_re24 as RE
 import _4_season_run as RS
+import _3_baserun_actual as BA         # 12-03 — 대주자 도루를 가리려고 주루 기회 표를 여기서 만듦(`RS.opps_by_date` 와 같은 식)
+
+STEAL_ITEMS = ("sb_try", "sb_safe", "sb2_try", "sb2_safe")     # 도루 항목(12-03 넷째 답부터 대주자 가리기에는 안 씀 — 대주자 주루 전부를 뺌, 이름은 남김)
 
 def runs_per_win(d, season):
     """그 시즌 1승당 득점 — 리그 득점 합(경기 최종 점수) ÷ 팀 경기 수 = r, 4r ÷ (2r)^0.287. 반환 (1승당 득점, 득점 합, 팀 경기 수)."""
@@ -26,6 +34,59 @@ def runs_per_win(d, season):
     tg = 2 * len(g)
     r = runs / tg
     return 4 * r / (2 * r) ** 0.287, runs, tg
+
+
+def _pinch_flags(pa):
+    """`BA.attach_runners` 를 거친 타석표(그 함수가 정렬한 순서 그대로) → 1 · 2 · 3루 주자가 대주자인가(그 자리에 대주자로 들어와 아직 타석에 서지 않음)."""
+    cur, flag, pend = {}, {}, {}
+    f1, f2, f3 = [], [], []
+    for r in pa.itertuples():
+        key = (r.game_id, r.bat_team)
+        left = []
+        for a, b in pend.pop(key, []) + list(r.pinch or []):
+            slot = next((s for s in range(1, 10) if cur.get((key[0], key[1], s)) == a), None)
+            if slot is None or a == r.batter:
+                left.append((a, b))
+            else:
+                cur[(key[0], key[1], slot)] = b
+                flag[(key[0], key[1], slot)] = True
+        if left:
+            pend[key] = left
+        for base, lst in ((r.on_1b, f1), (r.on_2b, f2), (r.on_3b, f3)):
+            lst.append(bool(flag.get((key[0], key[1], int(base)))) if base else False)
+        if r.bat_order and not pd.isna(r.bat_order):
+            cur[(key[0], key[1], int(r.bat_order))] = r.batter
+            flag[(key[0], key[1], int(r.bat_order))] = False
+    return np.array(f1), np.array(f2), np.array(f3)
+
+
+def opps_pinch(d, season):
+    """주루 기회 표(`RS.opps_by_date` 와 같은 식 — 엔진 제외 경기 뺌) + `대주자` 칸(그 기회의 주자가 대주자인가 — 모든 주루 항목, 12-03 넷째 답)."""
+    drop = set(RS.SS.VER.exc_table()["games"])
+    p = d[~d["game_id"].astype(str).isin(drop)] if drop else d
+    pa = BA.attach_runners(BA.build_pa_table(p[p["season"].astype(str) == str(season)]))
+    f1, f2, f3 = _pinch_flags(pa)
+    pa2 = pa.copy()                                    # 대주자 자리 코드를 비운 표 — 같은 줄 순서로 기회를 다시 뽑아 어느 줄이 대주자인지 가림
+    for col, f in (("runner_1b_code", f1), ("runner_2b_code", f2), ("runner_3b_code", f3)):
+        pa2.loc[f, col] = None
+    pa["d"] = pa["game_id"].str[:8]
+    pa2["d"] = pa["d"].to_numpy()
+    O, O2 = [], []
+    for (dd, g), (_, g2) in zip(pa.groupby("d"), pa2.groupby("d")):
+        o, o2 = BA.opportunities(g), BA.opportunities(g2)
+        o["d"] = dd
+        O.append(o)
+        O2.append(o2)
+    O, O2 = pd.concat(O, ignore_index=True), pd.concat(O2, ignore_index=True)
+    if len(O) != len(O2) or not (O["item"].to_numpy() == O2["item"].to_numpy()).all():
+        raise ValueError("대주자 가리기 — 두 기회 표의 줄이 맞지 않음(같은 순서여야 함)")
+    same = O2["runner_code"].isna() | (O2["runner_code"].astype(str).to_numpy() == O["runner_code"].astype(str).to_numpy())
+    if "outs" in O.columns and not ((O["outs"].to_numpy() == O2["outs"].to_numpy()) & same.to_numpy()).all():      # 12-03 검토 — 항목만이 아니라 아웃 · 주자도 같은 줄인지
+        raise ValueError("대주자 가리기 — 두 기회 표의 아웃 · 주자가 줄마다 맞지 않음(같은 순서여야 함)")
+    O["season"] = str(season)
+    O["code"] = pd.to_numeric(O["runner_code"], errors="coerce")
+    O["대주자"] = O["runner_code"].notna() & O2["runner_code"].isna()          # 12-03 넷째 답 — 도루만이 아니라 대주자 주루 기회 전부(54부 발 몫과 겹치지 않게)
+    return O
 
 
 def _st(o, b1=0, b2=0, b3=0):
@@ -56,11 +117,14 @@ ITEM_KR = {"s1_to3": "단타 1→3", "s2_score": "단타 2→홈", "d1_score": "
 
 
 def runner_runs(O, R):
-    """주루 기회 표 O(`_4_season_run.opps_by_date`) · RE 표 R(상태 0 ~ 23) → 기회마다 실제 − 기대(10-16 br.py)."""
+    """주루 기회 표 O(`opps_pinch` — 또는 `_4_season_run.opps_by_date`) · RE 표 R(상태 0 ~ 23) → 기회마다 실제 − 기대(10-16 br.py).
+    12-03 사용자 — O 에 `대주자` 칸이 있으면 대주자 주루 기회(12-03 넷째 답 — 도루만이 아니라 전부)는 선수 몫에서 뺌(리그 기대 `lg` 는 그대로 전 주자로 셈)."""
     V = _values(R)
     O = O.dropna(subset=["code"]).copy()
     O["code"] = O.code.astype(int)
     lg = O.groupby(["item", "outs"]).ok.mean()
+    if "대주자" in O.columns:
+        O = O[~O["대주자"].astype(bool)]
     rows = []
     for (it, o), (vs, vo, oc) in [(k, v) for k, v in V.items() if k[0] not in ("sb", "sb2")]:
         x = O[(O.item == it) & (O.outs == o)]
@@ -104,7 +168,7 @@ def season(d, season, rpw=None, verbose=True):
     res["batter_code"] = res.batter_code.astype(int)
     B = res.groupby("batter_code").agg(이름=("batter_name", "last"), 팀=("bat_team", "last"), 타석=("RE24", "size"), 타격=("RE24", "sum"))
     R = {int(k): float(v) for k, v in tab.RE.items()}
-    O = RS.opps_by_date(d, s)
+    O = opps_pinch(d, s)                               # 12-03 사용자 — 대주자 주루(도루 · 안타 때 진루 등 전부)는 54부가 맡음(여기서는 뺌)
     D = runner_runs(O, R)
     run = D.groupby("code").주루득점.sum().rename("주루")
     items = D.pivot_table(index="code", columns="항목", values="주루득점", aggfunc="sum").rename(columns=ITEM_KR)
@@ -115,6 +179,8 @@ def season(d, season, rpw=None, verbose=True):
     B["타석당 합(×100)"] = B.합 / B.타석 * 100
     B = B.join(items, how="left")
     B.insert(0, "시즌", s)
+    B.attrs["뺀 대주자 주루 기회"] = int(O["대주자"].sum())
+    B.attrs["그중 도루 기회"] = int((O["대주자"] & O["item"].isin(STEAL_ITEMS)).sum())
     if verbose:
         print(f"{s} — 타자 {len(B)}명 · 타격 합 {B.타격.sum():+.3f} · 주루 합 {B.주루.sum():+.3f}(주루 기회 {len(D):,}) · "
               f"RE 무사 주자없음 {R[0]:.3f} · 2사 만루 {R[23]:.3f} · 1승당 득점 {rpw:.3f}"

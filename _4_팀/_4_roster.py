@@ -20,6 +20,7 @@
   - 2026 정규시즌 결장(`OUT_BY_DATE`)은 비워 둠(사용자 10-17) — 등록됐지만 못 나온 선수는 여전히 후보에 남아 불펜 · 최적 라인업 후보가 조금 넓음.
 """
 
+import copy
 import gzip
 import json
 import os
@@ -30,9 +31,10 @@ import pandas as pd
 import _4_season_sim as SS
 import _4_season_run as RS
 import _4_live as LV
+import _1_team as TM          # 12-02 — 옛 구단 이름(키움)을 지금 이름(히어로즈)으로 바꿔 받음
 import _4_ver as VER          # 10-24 — 저장 키 판 번호(모듈 파일 전체 대신)
 
-TEAMS = {"HH": "한화", "HT": "KIA", "KT": "KT", "LG": "LG", "LT": "롯데", "NC": "NC", "OB": "두산", "SK": "SSG", "SS": "삼성", "WO": "키움"}
+TEAMS = {"HH": "한화", "HT": "KIA", "KT": "KT", "LG": "LG", "LT": "롯데", "NC": "NC", "OB": "두산", "SK": "SSG", "SS": "삼성", "WO": "히어로즈"}
 MIN_ROSTER = 25        # 이보다 적으면 원본이 덜 받힌 경기로 보고 직전 경기 명단(2026 LG: 보통 29 · 30명, 9월 확대 33 · 34명)
 
 
@@ -155,9 +157,15 @@ def out_codes(OUT, pa, seasons):
 
 # ============================================================ 3. 경기마다 엔트리
 class Entries:
-    """경기마다 {팀: {"투수": [코드], "타자": [코드]}} — 그 경기 1군 명단 − 그 날짜 결장. `E(row)` 또는 `E(game_id)`."""
+    """경기마다 {팀: {"투수": [코드], "타자": [코드]}} — 그 경기 1군 명단 − 그 날짜 결장. `E(row)` 또는 `E(game_id)`.
+    12-01 사용자 — 단계(`stage`): 없음 · 2 = 그 경기 명단(당일 엔트리 전체) − 그 날짜 결장(지금까지와 같음),
+      1 = ① 경기 전날: **그 팀 직전 경기 명단**(같은 해 · 명단이 min 명 이상인 경기), 당일 결장 입력은 안 씀(당일 등록 · 말소 · 결장은 전날에 모르는 정보).
+          그 해 직전 경기가 없으면(개막전) 그 경기 명단. `staged(1)` 로 그 단계의 사본을 만들어 넘김(같은 명단표를 가리킴)."""
 
-    def __init__(self, ROS, OUT_C=None, min_roster=MIN_ROSTER):
+    def __init__(self, ROS, OUT_C=None, min_roster=MIN_ROSTER, stage=None):
+        if stage not in SS.STAGES:
+            raise ValueError(f"Entries — stage 는 1 · 2 또는 없음: {stage!r}")
+        self.stage = stage
         self.OUT = OUT_C or {}
         self.min = min_roster
         self.notes = {}
@@ -179,9 +187,35 @@ class Entries:
                     out.append((g, t, n))
         return out
 
+    def staged(self, stage):
+        """그 단계의 사본(명단표 · 결장 입력은 같은 것을 가리킴, 메모만 따로)."""
+        if stage not in SS.STAGES:
+            raise ValueError(f"Entries.staged — stage 는 1 · 2 또는 없음: {stage!r}")
+        o = copy.copy(self)
+        o.stage, o.notes = stage, {}
+        return o
+
+    def _prev_same_year(self, gid, team):
+        """그 팀의 같은 해 직전 경기(명단이 min 명 이상) — 없으면 None."""
+        order = self._order.get(team, [])
+        d = self._date.get(gid) or _date(gid)
+        before = [g for g in order if self._date[g] < d]      # 날짜 전 경기만(더블헤더 2차전의 '직전 경기'도 전날까지 — `_4_season_pit.RosterExtra.get(날짜, 1)` 과 같은 기준)
+        for g in reversed(before):
+            if self._date[g][:4] == d[:4] and len(self._by[(g, team)]) >= self.min:
+                return g
+        return None
+
     def team(self, gid, team):
         """그 경기 그 팀 — (투수, 타자, 메모)."""
         note = []
+        if self.__dict__.get("stage") == 1:                    # 12-01 — ① 경기 전날: 직전 경기 명단, 당일 결장 안 씀
+            prev = self._prev_same_year(gid, team)
+            x = self._by.get((prev, team)) if prev else self._by.get((gid, team))
+            if prev is None:
+                note.append(f"{team} 그 해 직전 경기 없음(개막전) → 그 경기 명단")
+            if x is None:
+                return [], [], note + [f"{team} 명단 없음 → 그 팀이 지금까지 쓴 선수"]
+            return [int(c) for c in x[x.구분 == "투수"].code], [int(c) for c in x[x.구분 == "타자"].code], note
         x = self._by.get((gid, team))
         if x is None or len(x) < self.min:
             order = self._order.get(team, [])
@@ -241,11 +275,12 @@ def last_roster(ROS, team, before="9999-12-31", season=None, min_roster=MIN_ROST
     return [int(c) for c in y[y.구분 == "투수"].code], [int(c) for c in y[y.구분 == "타자"].code], g
 
 
-def today(ROS, OUT_C, date, teams, season, fallback=None, log=print):
+def today(ROS, OUT_C, date, teams, season, fallback=None, log=print, stage=None):
     """7번 5 · 6부 — 팀마다 그날 명단: ① 그 팀 그 시즌 직전 경기 명단
     → ② 그 시즌 경기가 아직 없으면(개막) fallback(2부 ENTRY, 비우면 최근 30경기 선수). 그 날짜 결장을 뺌.
     11-28 7번 점검(사용자) — 경기 전 명단 부르기를 지움 — 명단은 사용자가 정한 표로만 받음.
-    옛 판 `_bak/1128_7번점검_고칠것/_4_roster.py`."""
+    옛 판 `_bak/1128_7번점검_고칠것/_4_roster.py`.
+    12-01 사용자 — stage 1(① 경기 전날)이면 그 날짜 결장을 빼지 않음(당일 결장은 전날에 모르는 정보)."""
     date = str(date)[:10]
     ent, src = {}, {}
     for t in teams:
@@ -255,7 +290,7 @@ def today(ROS, OUT_C, date, teams, season, fallback=None, log=print):
             fb = (fallback or {}).get(t, {"투수": [], "타자": []})
             p, b = list(fb["투수"]), list(fb["타자"])
             src[t] = "그 시즌 경기 없음 → 2부 엔트리(비우면 최근 30경기 선수)"
-        o = (OUT_C or {}).get(date, {}).get(t)
+        o = (OUT_C or {}).get(date, {}).get(t) if stage != 1 else None
         if o:
             p = [c for c in p if c not in o["투수"]]; b = [c for c in b if c not in o["타자"]]
             src[t] += f" − 결장 투수 {len(o['투수'])} · 타자 {len(o['타자'])}"
@@ -269,33 +304,79 @@ def today(ROS, OUT_C, date, teams, season, fallback=None, log=print):
 
 # ============================================================ 4-2. 1군 등록 · 말소 기록(11-18 사용자 — 날짜별로 매일)
 MOVE_COLS = ["날짜", "팀", "구분", "투타", "선수", "코드", "사유", "출처"]
-MOVE_KINDS = ("개막", "등록", "말소")
+MOVE_KINDS = ("개막", "등록", "말소", "이적")      # 11-30 사용자 — '이적' = 그 날짜부터 그 팀 1군에 넣고 다른 팀 1군에서 뺌(시즌 중 트레이드 — 팀 칸 = 새 팀)
+MOVE_ROLES = ("투수", "타자")
+MOVE_GROUP = "묶음"                               # 12-01 사용자 — 있어도 되고 없어도 되는 칸: 기록이 한 줄도 없는 선수가 처음 올라올 때 사용자가 알려 준 묶음(7번 날짜별이 읽음). 없는 파일은 빈칸으로 읽음
+MOVE_GROUPS = ("", "외국인", "아시아쿼터", "신인", "국내")
 REREG_DAYS = 10        # 리그규정 제14조 2 — 말소 공시일로부터 만 10일이 지나야 다시 등록(경조 휴가 · 양도는 예외 — 경고만)
 
 
 def read_moves(path):
     """1군 등록 · 말소 기록 CSV(한 줄 = 한 선수 · 한 날짜). 없으면 빈 표.
     날짜 = 그 명단으로 뛰는 경기 날짜(KBO 공시일 — 경기 2시간 전까지 신청), 구분 = 개막 · 등록 · 말소, 투타 = 투수 · 타자,
-    코드 = 비우면 이름으로 찾음, 사유 · 출처(기사 링크) = 메모. '개막' = 그날 1군 전원(그 팀 그 날짜 '개막' 줄이 곧 명단)."""
+    코드 = 비우면 이름으로 찾음, 사유 · 출처(기사 링크) = 메모. '개막' = 그날 1군 전원(그 팀 그 날짜 '개막' 줄이 곧 명단).
+    11-30 사용자 — 형식이 틀리면 어느 줄이 왜 틀렸는지 모두 찍고 멈춤(예전엔 조용히 넘어갔음): 칸 이름 · 날짜(YYYY-MM-DD) · 구분(개막 · 등록 · 말소 · 이적) ·
+      투타(투수 · 타자 — 개막 줄은 꼭, 그 밖은 비워도 됨) · 팀 · 선수 빈칸 · 코드(숫자 또는 빈칸)."""
     if not path or not os.path.exists(path):
-        return pd.DataFrame(columns=MOVE_COLS + ["순서"])
+        return pd.DataFrame(columns=MOVE_COLS + [MOVE_GROUP, "순서"])
+    import datetime
     x = pd.read_csv(path, dtype=str, encoding="utf-8-sig").fillna("")
-    for c in MOVE_COLS:
-        if c not in x.columns:
-            x[c] = ""
-    x["날짜"] = x["날짜"].str.strip().str[:10]
+    miss = [c for c in MOVE_COLS if c not in x.columns]
+    if miss:
+        raise ValueError(f"{os.path.basename(path)} — 칸이 없습니다: {miss}(있어야 할 칸 {MOVE_COLS})")
+    if MOVE_GROUP not in x.columns:
+        x[MOVE_GROUP] = ""
+    for c in MOVE_COLS + [MOVE_GROUP]:
+        x[c] = x[c].astype(str).str.strip()
+    x["팀"] = x["팀"].map(TM.canon)                              # 12-02 — 옛 구단 이름이 적혀 있으면 지금 이름으로 바꿔 받음
+    bad = []
+    for n, r in enumerate(x.itertuples(index=False), 2):
+        why = []
+        try:
+            if datetime.date.fromisoformat(r.날짜).isoformat() != r.날짜:
+                why.append(f"날짜는 YYYY-MM-DD: {r.날짜!r}")
+        except ValueError:
+            why.append(f"날짜는 YYYY-MM-DD: {r.날짜!r}")
+        if r.구분 not in MOVE_KINDS:
+            why.append(f"구분은 {' · '.join(MOVE_KINDS)}: {r.구분!r}")
+        if r.투타 not in MOVE_ROLES and (r.투타 or r.구분 == "개막"):
+            why.append(f"투타는 {' · '.join(MOVE_ROLES)}(개막 줄은 꼭 적음): {r.투타!r}")
+        if not r.팀 or not r.선수:
+            why.append("팀 · 선수는 비울 수 없음")
+        if r.코드 and not r.코드.isdigit():
+            why.append(f"코드는 숫자 또는 빈칸: {r.코드!r}")
+        if r.묶음 not in MOVE_GROUPS:
+            why.append(f"묶음은 빈칸 · {' · '.join(MOVE_GROUPS[1:])}: {r.묶음!r}")
+        if why:
+            bad.append(f"{n}줄 — " + " / ".join(why))
+    if bad:
+        raise ValueError(f"{os.path.basename(path)} 형식이 틀렸습니다({len(bad)}줄):\n  " + "\n  ".join(bad[:50]) + ("\n  …" if len(bad) > 50 else ""))
     x["순서"] = range(len(x))
-    return x[MOVE_COLS + ["순서"]]
+    return x[MOVE_COLS + [MOVE_GROUP, "순서"]]
 
 
 def write_moves(path, rows):
-    """기록에 줄을 덧붙임(같은 날짜 · 팀 · 구분 · 투타 · 선수 줄이 이미 있으면 그 줄은 넘김). rows = dict 목록(MOVE_COLS). 반환 새로 붙인 줄 수."""
+    """기록에 줄을 덧붙임(같은 날짜 · 팀 · 구분 · 투타 · 선수 줄이 이미 있으면 그 줄은 넘김). rows = dict 목록(MOVE_COLS + 묶음(없어도 됨)). 반환 새로 붙인 줄 수.
+    12-01 — '묶음' 칸: 이미 있는 줄인데 새 줄에 묶음이 적혀 있으면 그 줄의 묶음을 채움(값이 서로 다르면 멈춤). 파일에 그 칸이 없었고 묶음을 한 줄도 안 쓰면 칸을 만들지 않음(옛 형식 그대로)."""
+    had = os.path.exists(path) and MOVE_GROUP in pd.read_csv(path, dtype=str, encoding="utf-8-sig", nrows=0).columns
     old = read_moves(path).drop(columns="순서")
-    new = pd.DataFrame(rows, columns=MOVE_COLS).fillna("").astype(str)
+    new = pd.DataFrame(rows, columns=MOVE_COLS + [MOVE_GROUP]).fillna("").astype(str)
     key = ["날짜", "팀", "구분", "투타", "선수"]
-    seen = set(map(tuple, old[key].values))
-    new = new[[tuple(r) not in seen for r in new[key].values]]
+    at = {tuple(r): i for i, r in zip(old.index, old[key].values)}
+    keep, bad = [], []
+    for r, g in zip(new[key].values, new[MOVE_GROUP]):
+        i = at.get(tuple(r))
+        keep.append(i is None)
+        if i is not None and g:
+            if old.at[i, MOVE_GROUP] not in ("", g):
+                bad.append(f"{' '.join(r)} — 있던 묶음 {old.at[i, MOVE_GROUP]!r} · 새 묶음 {g!r}")
+            old.at[i, MOVE_GROUP] = g
+    if bad:
+        raise ValueError("write_moves — 이미 있는 줄의 묶음과 다릅니다(파일을 직접 고칠 것):\n  " + "\n  ".join(bad))
+    new = new[keep]
     out = pd.concat([old, new], ignore_index=True).sort_values(["날짜", "팀", "구분"], kind="stable")
+    if not had and not (out[MOVE_GROUP] != "").any():
+        out = out.drop(columns=MOVE_GROUP)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     out.to_csv(path, index=False, encoding="utf-8-sig")
     return len(new)
@@ -306,12 +387,18 @@ def last_game_date(ROS, team, before, season, min_roster=MIN_ROSTER):
     return str(x.날짜.max()) if len(x) else None
 
 
-def apply_moves(ent, moves, ROS, date, season, find, OUT_C=None, log=print):
+def apply_moves(ent, moves, ROS, date, season, find, OUT_C=None, log=print, stage=None):
     """오늘 명단(ent — `today` 결과: 직전 경기 명단, 개막 전이면 2부 ENTRY) + 기록 중 그 팀 직전 경기 다음 날 ~ 오늘(date) 줄을 날짜 순서로.
-    개막 = 그 팀 명단을 그 날짜 '개막' 줄 전원으로 바꿈 · 등록 = 넣음 · 말소 = 뺌. find(이름, 팀, 투타) → 코드 또는 None.
-    반환 (ent, 메모 dict) — 메모 = {팀: '…'}, 못 찾은 이름 · 10일 재등록 경고는 log 로."""
+    개막 = 그 팀 명단을 그 날짜 '개막' 줄 전원으로 바꿈 · 등록 = 넣음 · 말소 = 뺌 · 이적 = 넣고 다른 팀 명단에서 뺌(11-30). find(이름, 팀, 투타) → 코드 또는 None.
+    반환 (ent, 메모 dict) — 메모 = {팀: '…'}, 10일 재등록 경고는 log 로.
+    11-30 사용자 — 반영할 줄에 틀린 것이 있으면 모두 찍고 멈춤(예전엔 넘어갔음): 이름을 기록에서 못 찾음 · 말소할 선수가 그 팀 명단에 없음 ·
+      등록하는 선수가 다른 팀 명단에 있음(시즌 중 팀을 옮겼으면 구분 '이적').
+    12-01 사용자 — stage 1(① 경기 전날): 기록 가운데 **전날까지** 줄만(날짜 < date) 반영하고 그 날짜 결장도 안 뺌 — 당일 등록 · 말소 · 결장은 전날에 모르는 정보.
+      단 '개막' 줄은 그 날짜 것도 반영(개막 엔트리는 개막 전날 발표). 없음 · 2 = 그 날짜 줄까지(지금까지와 같음)."""
+    if stage not in SS.STAGES:
+        raise ValueError(f"apply_moves — stage 는 1 · 2 또는 없음: {stage!r}")
     date = str(date)[:10]
-    notes, miss, warn = {}, [], []
+    notes, miss, warn, bad = {}, [], [], []
     if moves is None or not len(moves):
         return ent, notes
     code_of = {}
@@ -323,45 +410,60 @@ def apply_moves(ent, moves, ROS, date, season, find, OUT_C=None, log=print):
         if t not in ent:
             ent[t] = {"투수": [], "타자": []}
         g = last_game_date(ROS, t, date, season)
-        x = mv[(mv.팀 == t) & (mv.날짜 <= date) & ((mv.날짜 > g) if g else True)].sort_values(["날짜", "순서"])
+        upto = (mv.날짜 < date) | ((mv.날짜 == date) & (mv.구분 == "개막")) if stage == 1 else (mv.날짜 <= date)
+        x = mv[(mv.팀 == t) & upto & ((mv.날짜 > g) if g else True)].sort_values(["날짜", "순서"])
         if not len(x):
             continue
-        cnt = {"개막": 0, "등록": 0, "말소": 0}
+        cnt = {"개막": 0, "등록": 0, "말소": 0, "이적": 0}
         for d, y in x.groupby("날짜", sort=True):
             op = y[y.구분 == "개막"]
             miss += [f"{d} {t} {n}(개막)" for n, c in zip(op.선수, op.cv) if c is None]
             if len(op):
                 ent[t] = {k: [int(c) for c in op[op.투타 == k].cv if c is not None] for k in ("투수", "타자")}
                 cnt["개막"] += len(op)
-            for r in y[y.구분.isin(["등록", "말소"])].itertuples(index=False):
+            for r in y[y.구분.isin(["등록", "말소", "이적"])].itertuples(index=False):
                 if r.cv is None:
                     miss.append(f"{d} {t} {r.선수}({r.구분})"); continue
-                role = r.투타 if r.투타 in ("투수", "타자") else ("투수" if r.cv in ent[t]["투수"] else "타자")
+                others = [(u, k) for u, v in ent.items() if u != t for k in ("투수", "타자") if r.cv in v.get(k, [])]
+                role = r.투타 if r.투타 in ("투수", "타자") else ("투수" if r.cv in ent[t]["투수"] else (others[0][1] if others else "타자"))
                 lst = ent[t].setdefault(role, [])
-                if r.구분 == "등록":
+                if r.구분 in ("등록", "이적"):
+                    if r.구분 == "이적":                                  # 11-30 — 다른 팀 1군 명단에서 빼고 이 팀에 넣음(전 팀 1군에 없었어도 됨 — 2군에 있던 선수)
+                        for u, k in others:
+                            ent[u][k].remove(r.cv)
+                    elif others:
+                        bad.append(f"{d} {t} {r.선수}({r.cv}) 등록 — 이미 {others[0][0]} 1군 명단에 있음(팀을 옮겼으면 구분 '이적')")
+                        continue
                     if r.cv not in lst:
                         lst.append(int(r.cv))
+                    if r.구분 == "이적":
+                        cnt[r.구분] += 1
+                        continue
                     dd = mv[(mv.cv == r.cv) & (mv.구분 == "말소") & (mv.날짜 < d)].날짜
                     if len(dd):
                         gap = (pd.Timestamp(d) - pd.Timestamp(dd.max())).days
                         if gap < REREG_DAYS:
                             warn.append(f"{d} {t} {r.선수} — {dd.max()} 말소 뒤 {gap}일 만에 등록(규정 만 {REREG_DAYS}일 — 경조 휴가 · 양도면 예외)")
                 else:
+                    if not any(r.cv in ent[t].get(k, []) for k in ("투수", "타자")):
+                        bad.append(f"{d} {t} {r.선수}({r.cv}) 말소 — 그 팀 1군 명단에 없음")
+                        continue
                     for k in ("투수", "타자"):
                         if r.cv in ent[t].get(k, []):
                             ent[t][k].remove(r.cv)
                 cnt[r.구분] += 1
-        o = (OUT_C or {}).get(date, {}).get(t)
+        o = (OUT_C or {}).get(date, {}).get(t) if stage != 1 else None
         if o:
             ent[t] = {"투수": [c for c in ent[t]["투수"] if c not in o["투수"]], "타자": [c for c in ent[t]["타자"] if c not in o["타자"]]}
         notes[t] = f"기록 {x.날짜.min()} ~ {x.날짜.max()}(" + " · ".join(f"{k} {v}" for k, v in cnt.items() if v) + f") → 투수 {len(ent[t]['투수'])} · 타자 {len(ent[t]['타자'])}"
     if log:
         for t, v in notes.items():
             log(f"   {t}: 1군 등록 · 말소 {v}")
-        for m in miss:
-            log(f"   ⚠ 이름을 기록에서 못 찾음: {m} — 코드 칸을 채우거나 NEW_PLAYERS 에")
         for w in warn:
             log(f"   ⚠ {w}")
+    if miss or bad:                                          # 11-30 사용자 — 틀린 줄은 모두 찍고 멈춤
+        raise ValueError("1군 등록 · 말소 기록에 반영할 수 없는 줄이 있습니다:\n  "
+                         + "\n  ".join([f"이름을 기록에서 못 찾음: {m} — 코드 칸을 채우거나 임시 선수로 등록" for m in miss] + bad))
     return ent, notes
 
 

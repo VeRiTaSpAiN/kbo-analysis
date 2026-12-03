@@ -36,8 +36,13 @@ import pandas as pd
 
 import _1_naver_batters as NB
 import _1_rule915 as R915
+import _1_team as TM          # 12-02 — 타석표에 옛 구단 이름(키움)이 남아 있으면 멈춤
+import _4_ver as VER          # 12-02 사용자 — 구장 이름(옛 대전 · 한밭 = '한밭' · 2025-03-28 부터 대전 = '대전 볼파크', `VER.park_name`)
 
 CATS = ["GO", "K", "BB", "HBP", "1B", "2B", "3B", "HR", "FO"]          # 0 = 땅볼(기준)
+# 12-02 사용자 — 2-0 · 3-0 · 3-1 카운트의 고의4구는 보정 모형에서만 볼넷(cat = BB · 표시 칸 `an_ibb_bb`). 기록 표의 공식 고의4구(IBB) 칸 · outcome 은 그대로.
+#   정본은 `_4_season_sim.IBB_AS_BB` — 이 값은 사본(9 · 10 · 11번 열쇠에 엔진 모듈을 넣지 않게). 다르면 `_4_pitchdiff` 가 import 때 멈춤
+IBB_AS_BB = ((2, 0), (3, 0), (3, 1))
 CAT_OF = {"K": "K", "K1B": "K", "BB": "BB", "HBP": "HBP", "1Bi": "1B", "1B": "1B", "2B": "2B", "3B": "3B", "HR": "HR",
           "GO": "GO", "FO": "FO", "FOi": "FO"}
 C = len(CATS)
@@ -152,6 +157,9 @@ def _segs(rows):
 
 def pa_records(p):
     """투구 df → 타석 df: `_1_naver_batters.pa_table` 판정 + 투수 · 손 · 구장 · 홈 · 아웃."""
+    for _c in ("bat_team", "field_team", "home_team"):       # 12-02 — 구단 이름이 바뀐 뒤(키움 → 히어로즈) 옛 타석표를 읽으면 멈춤
+        if _c in p.columns:
+            TM.must_clean(p[_c], f"타석표 {_c}")
     pa = NB.pa_table(p)
     d = R915.apply(p).sort_values(["game_id", "pa_no", "pitch_no_in_pa"])
     g = d.groupby(["game_id", "pa_no"], sort=False)
@@ -275,21 +283,21 @@ def pa_records(p):
     # 규칙 9.16⒣ (11-08 사용자 "파싱할 때는 실제 기록과 같아야") — 타석 도중 바뀐 투수의 볼넷 · 고의4구:
     #   앞 투수가 2-0 · 2-1 · 3-0 · 3-1 · 3-2 로 넘겼으면 그 타석(상대타자 · 볼넷)은 앞 투수 기록.
     #   기록 성적(pitching_table)만 rec_pitcher_code 로 셈 — 보정 모형은 실제로 던진 투수(pitcher_code) 그대로.
-    rec_pc = pc_k.copy()
-    chg = ((pd.to_numeric(first["pitcher_code"], errors="coerce").values != pd.to_numeric(last["pitcher_code"], errors="coerce").values)
-           & pd.Series(pa.outcome.values).isin(["BB", "IBB"]).values)
-    if chg.any():
-        dd = d.set_index(["game_id", "pa_no"])
-        for j in np.flatnonzero(chg):
-            sp = dd.loc[[first.index[j]]]
-            pc = pd.to_numeric(sp.pitcher_code, errors="coerce").values
-            prev = np.flatnonzero(pc != pc[-1])
-            if len(prev) and (int(sp.balls.values[prev[-1]]), int(sp.strikes.values[prev[-1]])) in WALK_ADV:
-                rec_pc[j] = pc[prev[-1]]
+    #   12-02 사용자 — 기록 투수는 타석표의 `rec_pitcher_code` 칸 한 곳에서(1번 `parse_relay` 가 만듦 — 블록이 나뉜 타석 · 공 없는 줄까지 같은 규칙).
+    #   여기서 따로 바로잡던 계산은 없앰. 칸이 없으면(1번을 다시 돌리기 전의 옛 타석표) 멈춤.
+    if "rec_pitcher_code" not in d.columns:
+        raise KeyError("타석표에 `rec_pitcher_code`(기록 투수) 칸이 없습니다 — 12-02 부터 1번(_1_collect)이 만듭니다. 1번을 다시 돌려 `kbo_*.csv` 를 새로 만드세요")
+    _rv = pd.to_numeric(last["rec_pitcher_code"], errors="coerce").values      # 타석 결과 줄의 값(groupby.last 는 빈 값을 건너뜀)
+    if np.isnan(_rv).any():                                                     # 12-02 검토 — 빈 기록 투수를 던진 투수로 조용히 채우지 않고 멈춤(엔진 `SS.pa_table` 과 같게)
+        raise ValueError(f"기록 투수 칸이 빈 타석 {int(np.isnan(_rv).sum())}개 — 1번이 끝까지 돌았는지 확인해 주세요: "
+                         f"{list(zip(pa.game_id.values[np.isnan(_rv)], first.index.get_level_values(1)[np.isnan(_rv)]))[:10]}")
+    if (_rv % 1 != 0).any():                                                    # 12-02 사용자 — 선수 코드는 정수(소수가 있으면 1번 CSV 가 깨진 것)
+        raise ValueError(f"기록 투수 칸에 정수가 아닌 값 {int((_rv % 1 != 0).sum())}개 — `kbo_*.csv` 의 `rec_pitcher_code` 칸을 확인해 주세요")
+    rec_pc = _rv.astype("int64")                                                # 12-02 사용자 — 던진 투수 칸(`pitcher_code`)과 같은 정수(실수로 두면 글자로 바꿀 때 '12345.0' 이 되어 코드끼리 안 맞음)
     out = pd.DataFrame({
         "game_id": pa.game_id.values, "pa_no": first.index.get_level_values(1), "game_date": pa.game_date.values,
         "season": first["season"].astype(str).str.replace(r"\.0$", "", regex=True).values,
-        "stadium": first["stadium"].values, "home_team": first["home_team"].values,
+        "stadium": VER.park_names(first["stadium"].values, pa.game_date.values), "home_team": first["home_team"].values,      # 12-02 사용자 — 엔진 · 4번과 같은 구장 이름(원문 '대전' 을 날짜로 가름)
         "bat_team": pa.team.values, "field_team": last["field_team"].values,
         "batter_code": pd.to_numeric(last["batter_code"], errors="coerce").values, "batter_name": last["batter_name"].values,
         "pitcher_code": pd.to_numeric(last["pitcher_code"], errors="coerce").values, "pitcher_name": last["pitcher_name"].values,
@@ -299,11 +307,22 @@ def pa_records(p):
         "inning": first["inning"].values, "half": first["half"].values, "outs": pa.outs.values,
         "outcome": pa.outcome.values, "extra": pa.extra.values, "is_sac": pa.is_sac.values, "sf_error": pa.sf_error.values,
     })
+    _pn = d.loc[d.pitcher_code.notna(), ["pitcher_code", "pitcher_name"]].drop_duplicates("pitcher_code")      # 12-02 검토 — 기록 투수 이름(투구 줄 전체에서 — 그 타석 결과를 하나도 안 끝낸 투수도)
+    out["rec_pitcher_name"] = out.rec_pitcher_code.map(pd.Series(_pn.pitcher_name.to_numpy(), index=pd.to_numeric(_pn.pitcher_code).to_numpy()))
+    if out.rec_pitcher_name.isna().any():
+        raise ValueError(f"기록 투수 이름을 투구 줄에서 못 찾음: {sorted(set(out.rec_pitcher_code[out.rec_pitcher_name.isna()]))[:10]}")
+    _ro = VER.rec_only_note(out.season, out.pitcher_code, out.rec_pitcher_code, out.rec_pitcher_name)      # 12-02 사용자 — 기록 투수로만 나오는 코드는 알림 한 줄(멈추지 않음 · 계산은 그대로)
+    if _ro:
+        print(_ro)
     out["is_home_bat"] = out.bat_team.eq(out.home_team)
     out["bhand"] = np.where(out.stance.eq("S"), np.where(out.throws.eq("R"), "L", "R"), np.where(out.stance.isin(["L", "R"]), out.stance, "R"))
     out["phand"] = np.where(out.throws.isin(["L", "R"]), out.throws, "R")
     out["cat"] = out.outcome.map(CAT_OF)
     out.loc[out.is_sac.astype(bool), "cat"] = None                     # 희생 시도 번트는 모형 밖
+    _bc = pd.to_numeric(last["balls"], errors="coerce").fillna(0).astype(int).values          # 타석 결과 줄 카운트
+    _sc = pd.to_numeric(last["strikes"], errors="coerce").fillna(0).astype(int).values
+    out["an_ibb_bb"] = out.outcome.eq("IBB").values & np.array([(b_, s_) in IBB_AS_BB for b_, s_ in zip(_bc, _sc)], dtype=bool)
+    out.loc[out.an_ibb_bb, "cat"] = "BB"                               # 12-02 사용자 — 모형만 볼넷(outcome = 공식 IBB 그대로)
     # 11-28 사용자 — 끝내기 안타 몫(분석 칸 an_wo_*, cat · outcome 은 공식 그대로). 끝내기 판정은 위 walk(경기 마지막 줄 · 말 · 홈팀 승)와 같음.
     wo_all = np.zeros(len(keep), bool); wo_all[v] = walk
     lost = v[walk & ~keep[v]]
@@ -328,7 +347,7 @@ _SRC_STR = ("game_id game_date play_date stadium away_team home_team round_code 
             "runner_events runner_moves_pre runner_events_pre subs other_events inning_start batter_intro")
 _SRC_INT = ("season dheader final_away_score final_home_score pitch_no_in_pa inning pitcher_code batter_code bat_order pitcher_app_no pitcher_pitch_no "
             "pitcher_batters_faced is_pitcher_change outs on_1b on_2b on_3b away_score home_score")
-_SRC_FLT = ("pa_no pitch_seq balls strikes speed_kmh speed_mph cross_plate_x top_sz bottom_sz x0 y0 z0 vx0 vy0 vz0 ax ay az plate_x plate_z flight_time pfx_x pfx_z in_zone")
+_SRC_FLT = ("rec_pitcher_code pa_no pitch_seq balls strikes speed_kmh speed_mph cross_plate_x top_sz bottom_sz x0 y0 z0 vx0 vy0 vz0 ax ay az plate_x plate_z flight_time pfx_x pfx_z in_zone")
 SRC_DTYPE = {**{c: "str" for c in _SRC_STR.split()}, **{c: "int64" for c in _SRC_INT.split()}, **{c: "float64" for c in _SRC_FLT.split()}}
 
 
@@ -552,6 +571,9 @@ def pitching_table(pa, season):
             t["outs"] += x[x[oc] > 0].groupby(pc)[oc].sum().reindex(t.index).fillna(0)
     nm = x.groupby("pitcher_code").pitcher_name.last().reindex(t.index)
     tm = x.groupby("pitcher_code").field_team.agg(lambda s: "/".join(dict.fromkeys(s))).reindex(t.index)
+    if key == "rec_pitcher_code":                                    # 12-02 — 기록 투수로만 나오는 코드(던진 타석 결과가 하나도 없는 투수)의 이름 · 팀
+        nm = nm.fillna(x.groupby("rec_pitcher_code").rec_pitcher_name.last().reindex(t.index))      # 이름은 `pa_records` 가 투구 줄에서 붙임(없으면 거기서 멈춤)
+        tm = tm.fillna(x.groupby("rec_pitcher_code").field_team.agg(lambda s: "/".join(dict.fromkeys(s))).reindex(t.index))
     st = x.sort_values("pa_no").groupby(["game_id", "field_team"]).pitcher_code.first().value_counts()
     t.insert(0, "팀", tm); t.insert(0, "선수", nm)
     t["선발"] = st.reindex(t.index).fillna(0).astype(int)
@@ -567,15 +589,16 @@ def pitching_table(pa, season):
 
 # ============================================================ 3. 모형
 class Data:
-    """모형에 넣는 타석(희생 시도 · 고의4구 · 희생번트 · 타격방해 뺌) — 정수 번호로."""
+    """모형에 넣는 타석(희생 시도 · 고의4구 · 희생번트 · 타격방해 뺌 — 2-0 · 3-0 · 3-1 고의4구는 볼넷으로 들어옴, 12-02) — 정수 번호로.
+    투수 = 기록 투수(`rec_pitcher_code`, 12-02 사용자 — 타석 · 삼진 · 볼넷은 기록 투수 몫, 타석 도중 아웃은 던진 투수 몫이라 모형 밖)."""
     def __init__(self, pa, bmap=None, pmap=None, smap=None, w=None):
         x = pa[pa.cat.notna()]
         self.df = x
         self.bmap = bmap or {c: i for i, c in enumerate(sorted(x.batter_code.unique()))}
-        self.pmap = pmap or {c: i for i, c in enumerate(sorted(x.pitcher_code.unique()))}
+        self.pmap = pmap or {c: i for i, c in enumerate(sorted(x.rec_pitcher_code.unique()))}
         self.smap = smap or {s: i for i, s in enumerate(sorted(x.stadium.astype(str).unique()))}
         self.b = x.batter_code.map(self.bmap).values
-        self.p = x.pitcher_code.map(self.pmap).values
+        self.p = x.rec_pitcher_code.map(self.pmap).values
         self.s = x.stadium.astype(str).map(self.smap).fillna(-1).astype(int).values
         self.s_ref = int(np.bincount(np.maximum(self.s, 0), minlength=len(self.smap)).argmax())
         self.h = ((x.bhand.values == "L") * 2 + (x.phand.values == "L")).astype(int)   # 0 RR · 1 RL · 2 LR · 3 LL
@@ -793,7 +816,7 @@ def adjusted_table(pa, season, D, th, extra, role, raw):
 def table_from(adj, pa, season, role, raw):
     """{선수 코드: (결과 9종 비율, 모형 타석)} → 공식 형식 성적(모형 밖 수는 실제 그대로) — 모형 보정 · 가중 보정 공용."""
     x = pa[pa.season == season]
-    keycol = "batter_code" if role == "타자" else "pitcher_code"
+    keycol = "batter_code" if role == "타자" else "rec_pitcher_code"      # 12-02 사용자 — 투수는 기록 투수
     # 희생플라이 — 뜬공 중 실제 희생플라이 비율을 보정 뜬공 수에 곱함(상황 의존이라 따로 보정 안 함)
     sf = x[x.extra.eq("SF")].groupby(keycol).size()
     fo = x[x.cat.eq("FO")].groupby(keycol).size()
@@ -807,7 +830,8 @@ def table_from(adj, pa, season, role, raw):
         rows.append({keycol: code, "PA": r.PA if role == "타자" else r.상대타자, "1B": cnt["1B"], "2B": cnt["2B"], "3B": cnt["3B"], "HR": cnt["HR"],
                      "BB": cnt["BB"], "HBP": cnt["HBP"], "SO": cnt["K"], "SF": sf_k})
     t = pd.DataFrame(rows).set_index(keycol)
-    for col, m in (("IBB", x.outcome.eq("IBB")), ("CI", x.outcome.eq("CI")), ("SH", x.extra.eq("SH"))):
+    ibb_out = x.outcome.eq("IBB") & ~x.an_ibb_bb.astype(bool)          # 12-02 — 율 계산엔 모형 밖 고의4구만(2-0 · 3-0 · 3-1 은 이미 모형 BB 에 있음 — 두 번 안 셈)
+    for col, m in (("IBB", ibb_out), ("CI", x.outcome.eq("CI")), ("SH", x.extra.eq("SH"))):
         t[col] = x[m].groupby(keycol).size().reindex(t.index).fillna(0)
     # 희생 시도 번트(모형 밖, 공식 기록엔 땅볼 · 뜬공 · 안타 · 삼진으로 들어감) — 실제 결과 그대로 더함
     #   11-27 — `pa_records` 가 이 타석들의 cat 을 None 으로 지우므로 실제 결과(outcome)로 고름. 예전 `x.cat.notna()` 는 늘 0줄이라
@@ -816,7 +840,9 @@ def table_from(adj, pa, season, role, raw):
     sac_c = sac.outcome.map(CAT_OF)
     for c_m, c_t in (("1B", "1B"), ("2B", "2B"), ("3B", "3B"), ("HR", "HR"), ("BB", "BB"), ("HBP", "HBP"), ("K", "SO")):
         t[c_t] = t[c_t] + sac[sac_c.eq(c_m)].groupby(keycol).size().reindex(t.index).fillna(0)
-    return _kbo_rates(_slash(t))
+    t = _kbo_rates(_slash(t))                                          # 율은 모형 밖 고의4구로(두 번 안 셈 — 12-02 검토)
+    t["IBB"] = x[x.outcome.eq("IBB")].groupby(keycol).size().reindex(t.index).fillna(0)     # 12-02 사용자 — 표의 고의4구 칸은 공식 그대로(BB 칸은 모형 — 2-0 · 3-0 · 3-1 고의4구가 들어 있음)
+    return t
 
 
 def opp_quality(D, th, extra, role):
@@ -1000,7 +1026,7 @@ def _expect(x, ctx, version, PF):
 
 
 def _roles(role):
-    return ("batter_code", "pitcher_code") if role == "타자" else ("pitcher_code", "batter_code")
+    return ("batter_code", "rec_pitcher_code") if role == "타자" else ("rec_pitcher_code", "batter_code")      # 12-02 사용자 — 투수는 기록 투수
 
 
 def wt_cv(pa, season, role, version, PF=None, kgrid=WK_GRID, wgrid=WW_GRID):

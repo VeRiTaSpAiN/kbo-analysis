@@ -49,7 +49,7 @@ def _actual(pg, team):
     x = pg[(pg.field_team == team) & (pg.pitcher_role == "선발")]
     oc = x.oc
     y = [x.outs_made.fillna(0).sum() / 3, x.runs.fillna(0).sum(), oc.isin(["1Bi", "1B", "2B", "3B", "HR", "4B"]).sum(),
-         oc.isin(["HR", "4B"]).sum(), oc.isin(["BB", "HBP", "IBB"]).sum(), oc.isin(["K", "K1B"]).sum(), x.투구.sum()]
+         oc.isin(["HR", "4B"]).sum(), oc.isin(["BB", "HBP", "IBB"]).sum(), oc.isin(["K", "K1B"]).sum(), (x["시작투구"] + x["끝투수투구"] + x["도중투구"]).max() if len(x) else 0]      # 11-30 — 선발이 던진 공 = 마지막 줄의 타석 뒤 투구 수(기록판)
     code = int(x.pitcher_code.iloc[0]) if len(x) else None
     return code, (x.pitcher_name.iloc[0] if len(x) else None), np.asarray(y, float)
 

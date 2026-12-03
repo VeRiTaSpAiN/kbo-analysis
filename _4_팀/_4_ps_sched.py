@@ -57,9 +57,13 @@ LAST_N = 20
 
 # ============================================================ 1. 불펜 피로 · 선발 자원 구원 — 실측
 def appearances(pa):
-    """타석표 → 등판 표: (season, game_id, game_date, team, pitcher, role, 투구)."""
-    x = pa.groupby(["season", "game_id", "game_date", "field_team", "pitcher_code"]).agg(
-        role=("pitcher_role", "first"), 투구=("투구", "sum")).reset_index()
+    """타석표 → 등판 표: (season, game_id, game_date, team, pitcher, role, 투구, 뺌, 경기뺌).
+    11-30 사용자 — 투구 = 그 투수가 실제로 던진 공(등판 마지막 줄의 시작투구 + 끝투수투구 + 도중투구 = 기록판, 예전 `투구` 합은 타석 도중에 바뀐 타석이 끝낸 투수에게 붙었음).
+    뺌 = 배우는 재료에서 뺀 등판(`엔진제외_범위` 경기째 · 등판전부) · 경기뺌 = 경기째 — 흐름(피로 · 연투 · 날수)에는 그대로 쓰고, '나올 확률' 표(`fatigue_table`)의 관측에서만 뺌."""
+    SS.need_cols(pa, "포스트시즌 등판 표")
+    x = pa.assign(_pc=SS.pc_after(pa), _ex=pa[SS.EXC_COL].isin(SS._EXC_ROWS), _eg=pa[SS.EXC_COL].eq(SS.VER.EXC_GAME)).groupby(
+        ["season", "game_id", "game_date", "field_team", "pitcher_code"]).agg(
+        role=("pitcher_role", "first"), 투구=("_pc", "max"), 뺌=("_ex", "any"), 경기뺌=("_eg", "any")).reset_index()
     return x.rename(columns={"field_team": "team", "pitcher_code": "p"})
 
 
@@ -89,10 +93,12 @@ def history_state(app, p, date):
 def fatigue_table(app, seasons, min_relief=10):
     """정규시즌 실측 — 팀 경기마다 그 팀 구원 투수(그 시즌 구원 min_relief 번 이상)가 피로 상태별로 나온 수 ÷ 그 투수들의 평소 등판
     비율로 기대한 수(실제 ÷ 기대), 이것을 푹 쉰(3일+) 상태의 값으로 나눈 것 = 나올 수 있는 확률(≤ 1).
-    반환 {상태: 나올 수 있는 확률(≤ 1)}, 표."""
+    반환 {상태: 나올 수 있는 확률(≤ 1)}, 표.
+    11-30 사용자 — 배우는 표라서 재료에서 뺀 것은 관측에서 뺌: 경기째 경기는 그 경기 관측 전부, 등판전부 등판은 그 투수의 그 경기 관측. 피로 상태(날수 · 마지막 투구 · 연투)는 실제 등판 전부로 셈."""
     rows = []
     for s in seasons:
         a = app[app.season == s]
+        drop_g = set(a.loc[a["경기뺌"], "game_id"])
         rel = a[a.role == "구원"].groupby(["team", "p"]).size()
         rel = rel[rel >= min_relief]
         games = a.drop_duplicates(["team", "game_id"])[["team", "game_id", "game_date"]].sort_values("game_date")
@@ -100,7 +106,7 @@ def fatigue_table(app, seasons, min_relief=10):
         for (tm, p), _ in rel.items():
             mine = a[(a.p == p) & (a.team == tm)].sort_values("game_date")
             rp = len(mine) / ng[tm]                              # 그 투수의 시즌 등판 비율(기대값 기준)
-            dates = pd.to_datetime(mine.game_date).tolist(); pcs = mine.투구.tolist()
+            dates = pd.to_datetime(mine.game_date).tolist(); pcs = mine.투구.tolist(); exs = mine["뺌"].tolist()
             k = 0
             for g in games[games.team == tm].itertuples():
                 d = pd.Timestamp(g.game_date)
@@ -114,6 +120,8 @@ def fatigue_table(app, seasons, min_relief=10):
                 while j > 0 and (dates[j] - dates[j - 1]).days == 1:
                     streak += 1; j -= 1
                 appeared = k < len(dates) and dates[k] == d
+                if g.game_id in drop_g or (appeared and exs[k]):      # 11-30 — 재료에서 뺀 경기 · 등판은 관측에서 뺌
+                    continue
                 rows.append((*_state(days, int(pcs[k - 1]), streak), int(appeared), rp))
     t = pd.DataFrame(rows, columns=["날수", "마지막 투구", "연투", "등판", "기대"])
     g = t.groupby(["날수", "마지막 투구", "연투"]).agg(등판=("등판", "sum"), 기대=("기대", "sum"), size=("등판", "size")).reset_index()
@@ -156,11 +164,11 @@ def pull_odds(SEA_list, pa_post_list):
     for role in ("선발", "구원"):
         ps, ys = [], []
         for SEA, pp in zip(SEA_list, pa_post_list):
-            pp = pp[pp.game_id.map(is_ps)]
+            pp = SS.mat_pitch(pp[pp.game_id.map(is_ps)])      # 11-30 — 제외 줄(경기째 · 등판전부 · 투구수만)은 강판 재료에서 뺌
             x = pp[pp.교체.notna() & (np.where(pp.pitcher_role.eq("선발"), "선발", "구원") == role)]
             for r in x.itertuples():
                 gr = int(min(r.경기실점 + (r.runs or 0), 6)); ir = int(min(r.이닝실점 + (r.runs or 0), 4))
-                v = SS.pull_v(SEA.pull, role, r.시작투구 + r.투구, gr, ir, int(r.이닝끝))[0]      # 11-26 — 엔진과 같은 표 읽기
+                v = SS.pull_v(SEA.pull, role, r.시작투구 + r.끝투수투구 + r.도중투구, gr, ir, int(r.이닝끝))[0]      # 11-26 — 엔진과 같은 표 읽기
                 ps.append(min(max(v, 1e-4), 1 - 1e-4)); ys.append(r.교체)
         ps, ys = np.array(ps), np.array(ys)
         if not len(ps):
@@ -181,11 +189,11 @@ def pull_cells(SEA_list, pa_post_list):
     from scipy.optimize import brentq
     lo, y, cell = [], [], []
     for SEA, pp in zip(SEA_list, pa_post_list):
-        pp = pp[pp.game_id.map(is_ps)]
+        pp = SS.mat_pitch(pp[pp.game_id.map(is_ps)])
         x = pp[pp.교체.notna() & ~pp.pitcher_role.eq("선발")]
         for r in x.itertuples():
             gr = int(min(r.경기실점 + (r.runs or 0), 6)); ir = int(min(r.이닝실점 + (r.runs or 0), 4))
-            v = SS.pull_v(SEA.pull, "구원", r.시작투구 + r.투구, gr, ir, int(r.이닝끝))[0]
+            v = SS.pull_v(SEA.pull, "구원", r.시작투구 + r.끝투수투구 + r.도중투구, gr, ir, int(r.이닝끝))[0]
             v = min(max(v, 1e-4), 1 - 1e-4)
             lo.append(np.log(v / (1 - v))); y.append(r.교체)
             cell.append("끝" if int(r.이닝끝) else ("출루" if SS.IDX.get(r.oc, SS.IBB if r.oc == "IBB" else -1) in ONBASE else "아웃"))
@@ -213,14 +221,14 @@ def crisis_odds(pa_reg, seasons):
     from scipy.optimize import brentq
     lo, y, cr = [], [], []
     for sn in seasons:
-        x = pa_reg[(pa_reg.season == sn) & pa_reg.교체.notna() & pa_reg.pitcher_role.eq("선발")]
+        x = SS.mat_pitch(pa_reg[(pa_reg.season == sn) & pa_reg.교체.notna() & pa_reg.pitcher_role.eq("선발")])      # 11-30 — 제외 줄 뺌
         if not len(x):
             continue
         tab = SS.pull_table(pa_reg[pa_reg.season == sn])
         r_ = x.runs.fillna(0)
         for row, rr in zip(x.itertuples(), r_):
             gr = int(min(row.경기실점 + rr, 6)); ir = int(min(row.이닝실점 + rr, 4))
-            v = SS.pull_v(tab, "선발", row.시작투구 + row.투구, gr, ir, int(row.이닝끝))[0]
+            v = SS.pull_v(tab, "선발", row.시작투구 + row.끝투수투구 + row.도중투구, gr, ir, int(row.이닝끝))[0]
             v = min(max(v, 1e-4), 1 - 1e-4)
             lo.append(np.log(v / (1 - v)))
         y += list(x.교체)
@@ -339,7 +347,7 @@ def make_sim(SEA, S, seed, RR, X, stadium, avail, pull_c, crisis=None, shuffle=N
         import _4_ps_pull as PP
         cls = PP.RuleSim
     sim = cls(S["V"], S["H"], SEA.E, SEA.T, SEA.q, SEA.pull, S["pl"], SEA.hb, SEA.hp, c["K_H2H"], max_inn=15, seed=seed,
-              RR=RR, X=X, stadium=stadium, avail=avail, pull_c=pull_c, crisis=crisis, shuffle=shuffle)
+              RR=RR, X=X, stadium=stadium, avail=avail, pull_c=pull_c, crisis=crisis, shuffle=shuffle, old_pitch=c.get("OLD_PITCH"))      # 11-30 — OLD_PITCH = 옛 표본 길 허용(5번 옛 운용 규칙 비교)
     return sim.set_rules(rules) if rules is not None else sim
 
 

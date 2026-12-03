@@ -36,7 +36,7 @@ import _4_season_lineup as SL
 import _4_season_sim as SS
 import _4_ver as VER                # 10-28 — 저장 열쇠 판 번호(`season_replay` · 3번 7부 (2) 라인업 일치)
 
-ALL_TEAMS = ["KIA", "KT", "LG", "NC", "SSG", "두산", "롯데", "삼성", "키움", "한화"]
+ALL_TEAMS = ["KIA", "KT", "LG", "NC", "SSG", "두산", "롯데", "삼성", "한화", "히어로즈"]
 MODES = {"bullpen": "경기 전 · 불펜 반영", "starter": "경기 전 · 선발만", "actual": "복기(진단)"}
 
 
@@ -518,7 +518,7 @@ def lineup_vectors(SEA, S, cands, opp, opp_sp, opp_roster_p, home, B, M, ctx, da
     cands = [int(c) for c in cands if SS.has_rec(S, c, "b")]
     side = SS.Side(opp, [], opp_sp, [])
     inf = PP.pen_side(side, S, opp_roster_p, B, SEA.season, date=date, fatigue=fatigue)
-    pw = PP.pen_weights(M, inf, side.pen, B.hp, ctx) if side.pen else None
+    pw = PP.pen_weights(M, inf, side.pen, PP.hp_at(B, SEA.season, S), ctx) if side.pen else None
     return SL.batter_vectors(SEA, S, cands, opp_sp, side.pen, home, s_share, opp, pen_w=pw), side.pen
 
 
@@ -748,6 +748,7 @@ def season_replay(SEA, LRES, team, folder, RR_of, X_of, n, log=print, key=None, 
         rows.append(r)
         if log and (i + 1) % 20 == 0:
             log(f"  [{team}] {i + 1}/{len(LRES)}경기 (새로 계산 {new})")
+        VER.progress(i + 1, len(LRES), f"그 경기 성적 {team}")      # 11-30 — 실행 시간 규칙(알림만)
     if log:
         log(f"[{team}] {len(rows)}경기 끝 — 새로 계산 {new}")
     return pd.DataFrame(rows)
@@ -906,7 +907,7 @@ def starter_vectors(SEA, S, codes, starter, home_bat):
     for b in codes:
         b = int(b)
         bv = V["bat"].get(b, (L,))[0]; pv = V["pit"].get(starter, (L,))[0]
-        bh, ph = SS.side_of(SEA.hb, SEA.hp, V, b, starter)       # 11-26 — 스위치히터: 선 쪽 고정 표 → 투수 반대쪽(엔진 `SS.bat_side` 와 같은 규칙)
+        bh, ph = SS.side_of(*SS.hands_of(SEA, V), V, b, starter)       # 11-26 — 스위치히터: 선 쪽 고정 표 → 투수 반대쪽(엔진 `SS.bat_side` 와 같은 규칙)
         out[b] = SS.matchup(bv, pv, L, SEA.E["plat"].get((bh, ph), np.ones(SS.NO)), homef, S["H"].get((b, starter)), SEA.cfg["K_H2H"])
     return out
 
@@ -1290,7 +1291,7 @@ def lineup_vectors_x(SEA, S, cands, opp, opp_sp, opp_roster_p, home, B, M, ctx, 
     cands = [int(c) for c in cands if SS.has_rec(S, c, "b")]
     side = SS.Side(opp, [], opp_sp, [])
     inf = PP.pen_side(side, S, opp_roster_p, B, SEA.season, date=date, fatigue=fatigue)
-    pw = PP.pen_weights(M, inf, side.pen, B.hp, ctx) if side.pen else None
+    pw = PP.pen_weights(M, inf, side.pen, PP.hp_at(B, SEA.season, S), ctx) if side.pen else None
     return SL.batter_vectors_x(SEA, S, cands, opp_sp, side.pen, home, s_share, opp, X, stadium, pen_w=pw), side.pen
 
 

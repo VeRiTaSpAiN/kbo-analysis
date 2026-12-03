@@ -68,7 +68,7 @@ TEAM_ALIASES = {
     "삼성": ["삼성", "SAMSUNG", "삼성라이온즈", "라이온즈", "SS", "LIONS", "SAMSUNGLIONS"],
     "두산": ["두산", "DOOSAN", "두산베어스", "베어스", "OB", "BEARS", "DOOSANBEARS"],
     "한화": ["한화", "HANWHA", "한화이글스", "이글스", "HH", "EAGLES", "HANWHAEAGLES"],
-    "키움": ["키움", "KIWOOM", "키움히어로즈", "히어로즈", "넥센", "WO", "HEROES", "KIWOOMHEROES"],
+    "히어로즈": ["히어로즈", "키움", "KIWOOM", "키움히어로즈", "넥센", "WO", "HEROES", "KIWOOMHEROES"],      # 12-02 사용자 — 기록 이름 '키움' → '히어로즈'(옛 이름은 별칭으로 받음)
     "SSG": ["SSG", "에스에스지", "SSG랜더스", "랜더스", "SK", "SK와이번스", "와이번스", "LANDERS", "SSGLANDERS"],
     "NC":  ["NC", "엔씨", "NC다이노스", "엔씨다이노스", "다이노스", "DINOS", "NCDINOS"],
     "KT":  ["KT", "케이티", "KT위즈", "케이티위즈", "위즈", "WIZ", "KTWIZ"],
@@ -131,15 +131,17 @@ def _norm(v):
 # ───────────────────────────────────────────────────────── 그날의 재료
 def prior_counts(pp):
     """지난 시즌 투구 기록 → 선수별 카운트(타자 CB · 투수 CP · 팀 구원 CR · 팀 전체 투수 CT)와 그 시즌 리그 벡터. `_vec` 의 출발점."""
-    pa = M.pa_frame(pp, report=False)
+    pa = M.pa_frame(BT.ibb_as_bb(pp), report=False)      # 12-02 사용자 — 지난 시즌 쪽도 2-0 · 3-0 · 3-1 고의4구를 볼넷으로(올해 쪽 `BT.prep_batters` 와 같게)
     pa["_bc"] = _nc.code_str(pa["batter_code"]).fillna("").values
     pa["_pc"] = _nc.code_str(pa["pitcher_code"]).fillna("").values
+    pa["_rpc"] = BT.rec_codes(pa)                      # 12-02 사용자 — 투수 결과 세기는 기록 투수(빈 값이면 멈춤)
     lg, _ = M.league_vector(pa)
     ps = pa.sort_values(["game_id", "pa_no"])
-    rel = ps[ps["_pc"] != ps.groupby(["game_id", "field_team"])["_pc"].transform("first")]
+    _st = ps.groupby(["game_id", "field_team"])["_pc"].transform("first")
+    rel = ps[(ps["_pc"] != _st) & (ps["_rpc"] != _st)]      # 12-02 사용자 — 기록 투수가 그 경기 선발이면(선발이 2-0 · 3-0 등에서 넘긴 볼넷) 구원 몫에서 뺌
     st = M.starts_table(pp)
     st["code"] = _nc.code_str(st["code"]).fillna("").values
-    return dict(lg=np.array([lg.get(o, 0.0) for o in OUTCOMES]), CB=PS._counts(pa, ["_bc"]), CP=PS._counts(pa, ["_pc"]),
+    return dict(lg=np.array([lg.get(o, 0.0) for o in OUTCOMES]), CB=PS._counts(pa, ["_bc"]), CP=PS._counts(pa, ["_rpc"]),
                 CR=PS._counts(rel, ["field_team"]) if len(rel) else {}, CT=PS._counts(pa, ["field_team"]),
                 start_outs=st.groupby("code")["아웃"].agg(["mean", "size"]), hands=_hands(pa))
 
@@ -184,11 +186,12 @@ def inputs(q, season, baserun, starts, k_bat=150, k_pit=200, prior=None, method=
     S["lg_arr"] = np.array([S["lg"].get(o, 0.0) for o in OUTCOMES])
     S["CB"] = PS._counts(pa, ["_bc"])
     S["CBT"] = PS._counts(pa, ["_bc", "field_team"])
-    S["CH"] = PS._counts(pa, ["_bc", "_pc"])
-    S["CP"] = PS._counts(pa, ["_pc"])
-    S["CPT"] = PS._counts(pa, ["_pc", "bat_team"])
+    S["CH"] = PS._counts(pa, ["_bc", "_rpc"])           # 12-02 사용자 — 결과 · 맞대결은 기록 투수(`_rpc`, `_3_backtest.prep_batters` — `_4_postseason` 과 같게)
+    S["CP"] = PS._counts(pa, ["_rpc"])
+    S["CPT"] = PS._counts(pa, ["_rpc", "bat_team"])
     ps = pa.sort_values(["game_id", "pa_no"])
-    rel = ps[ps["_pc"] != ps.groupby(["game_id", "field_team"])["_pc"].transform("first")]
+    _st = ps.groupby(["game_id", "field_team"])["_pc"].transform("first")
+    rel = ps[(ps["_pc"] != _st) & (ps["_rpc"] != _st)]      # 12-02 사용자 — 기록 투수가 그 경기 선발이면(선발이 2-0 · 3-0 등에서 넘긴 볼넷) 구원 몫에서 뺌
     S["CR"] = PS._counts(rel, ["field_team"]) if len(rel) else {}          # 팀 구원 타석 카운트
     S["CT"] = PS._counts(pa, ["field_team"])                                # 팀 전체 투수 카운트(상대 선발 모를 때)
     if plat is not None:                                                    # 좌우 — 손 · 좌우별 카운트
@@ -199,7 +202,7 @@ def inputs(q, season, baserun, starts, k_bat=150, k_pit=200, prior=None, method=
             for k, v in prior["hands"][1].items():
                 S["throws"].setdefault(k, v)
         S["CBH"] = PS._counts(pa[pa["throws"].isin(["L", "R"])], ["_bc", "throws"])
-        S["CPH"] = PS._counts(pa[pa["stance"].isin(["L", "R"])], ["_pc", "stance"])
+        S["CPH"] = PS._counts(pa[pa["stance"].isin(["L", "R"])], ["_rpc", "stance"])      # 12-02 — 결과는 기록 투수(손 `throws` 는 던진 투수 코드로 찾음)
     st = starts[starts["game_id"].isin(set(q["game_id"]))]
     S["start_outs"] = st.groupby(["code", "team"])["아웃"].agg(["mean", "size"])
     S["start_outs_lg"] = float(st["아웃"].mean()) if len(st) else 15.0
@@ -367,7 +370,7 @@ def run(p_all, season, team, run_seasons, cache_path, raw_dir="raw", k_bat=150, 
         starts["code"] = _nc.code_str(starts["code"]).fillna("").values
         pp = p_all[ss == ps0]
         prior_c = None if full else (prior_counts(pp) if len(pp) else None)
-        plat = platoon_table(M.pa_frame(prior, report=False)) if (platoon and not full and len(prior)) else None
+        plat = platoon_table(M.pa_frame(BT.ibb_as_bb(prior), report=False)) if (platoon and not full and len(prior)) else None      # 12-02 사용자 — 좌우 표도 2-0 · 3-0 · 3-1 고의4구를 볼넷으로(`prior_counts` 와 같게)
         starts0 = None
         br_key, br, S_key, S, t0 = None, None, None, None, time.time()
         if full:
@@ -547,7 +550,7 @@ def next_game(p_all, season, team, run_seasons, lineup, opp, starter=None, metho
     ps0 = str(prior_season or int(s) - 1)
     pp = p_all[ss == ps0]
     _pr = p_all[ss.isin([str(x) for x in run_seasons if str(x) <= s])]        # 좌우 비율 — 지금까지 기록 전부(경기 전이라 뒤 기록 없음)
-    plat = platoon_table(M.pa_frame(_pr, report=False)) if platoon and len(_pr) else None
+    plat = platoon_table(M.pa_frame(BT.ibb_as_bb(_pr), report=False)) if platoon and len(_pr) else None      # 12-02 사용자 — 좌우 표도 고의4구 볼넷(위 `season_table` 쪽과 같게)
     if len(p):
         pr = p_all[ss.isin([str(x) for x in run_seasons if str(x) < s])]
         d = max(p["game_date"])

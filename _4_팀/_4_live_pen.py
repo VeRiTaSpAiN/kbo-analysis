@@ -82,7 +82,7 @@ def lineup_vectors_sp(SEA, S, cands, opp, opp_sp, opp_roster_p, home, B, M, ctx,
     cands = [int(c) for c in cands if SS.has_rec(S, c, "b")]
     side = SS.Side(opp, [], opp_sp, [])
     inf = PP.pen_side(side, S, opp_roster_p, B, SEA.season, date=date, fatigue=fatigue)
-    pw = PP.pen_weights(M, inf, side.pen, B.hp, ctx) if side.pen else None
+    pw = PP.pen_weights(M, inf, side.pen, PP.hp_at(B, SEA.season, S), ctx) if side.pen else None
     return SL.batter_vectors_x(SEA, S, cands, opp_sp, side.pen, home, s_share, opp, X, stadium, pen_w=pw), side.pen
 
 

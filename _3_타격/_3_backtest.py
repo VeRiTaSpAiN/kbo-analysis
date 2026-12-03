@@ -84,13 +84,40 @@ def prep_baserun(pr):
     return dict(opps=opps, fc_eng=fc_eng, fc_real=fc_real, OR=OR)
 
 
+def rec_codes(pa):
+    """기록 투수 코드 글자(12-02) — 빈 값이 있으면 멈춤(빈 '' 투수로 묶여 어느 투수 몫에도 안 들어가지 않게)."""
+    if "rec_pitcher_code" not in pa.columns:
+        raise KeyError("타석표에 `rec_pitcher_code`(기록 투수) 칸이 없습니다 — 1번(_1_collect)을 다시 돌려 `kbo_*.csv` 를 새로 만드세요")
+    c = _nc.code_str(pa["rec_pitcher_code"]).fillna("")
+    if c.eq("").any():
+        raise ValueError(f"기록 투수 칸이 빈 타석 {int(c.eq('').sum())}개 — 1번이 끝까지 돌았는지 확인해 주세요")
+    return c.values
+
+
+def ibb_as_bb(p):
+    """12-02 사용자 — 2-0 · 3-0 · 3-1 고의4구를 볼넷으로(`B.IBB_AS_BB`, 엔진 `_4_season_sim.pa_table` 과 같게) — 투구 표 **사본**을 돌려줌.
+    `M.pa_frame` 은 고의4구 줄을 모형 밖(None)으로 먼저 버리므로(12-02 검토) 그 앞에서, 해당 타석 결과 글의 '고의4구' 를 '볼넷' 으로 바꾼 사본을 넘김
+    (`_1_outcomes` 가 '볼넷' 을 BB 로 읽음). 공식 기록 표(`NB.build`)에는 원본을 그대로 씀."""
+    _i = p["pa_result"].astype(str).str.contains("고의4구", regex=False).values
+    if pd.isna(pd.to_numeric(p["balls"], errors="coerce").values[_i]).any():
+        raise ValueError("고의4구 타석의 카운트(balls)가 빈칸 — 볼넷으로 셀지 못 가림")
+    _w = _i & np.array([(b, s) in B.IBB_AS_BB for b, s in zip(pd.to_numeric(p["balls"], errors="coerce").fillna(0).astype(int),
+                                                            pd.to_numeric(p["strikes"], errors="coerce").fillna(0).astype(int))], dtype=bool)
+    q = p.copy()
+    q.loc[_w, "pa_result"] = q.loc[_w, "pa_result"].astype(str).str.replace("자동 고의4구", "볼넷", regex=False).str.replace("고의4구", "볼넷", regex=False)
+    return q
+
+
 def prep_batters(p_tr):
     """타자 표(코드별, 이적 합침) · 병살/야수선택 · 리그 평균 벡터(자유 타격 타석, `_4_` 의 LG_VEC 와 같은 정의)."""
     bat = NB.build(p_tr, min_pa=1, by="code")
     bat["code"] = _nc.code_str(bat["code"]).fillna("").values
     gr, lam = gidp_rates(bat)
-    pa_mu = M.pa_frame(p_tr, report=False)
-    pa_mu["_pc"] = _nc.code_str(pa_mu["pitcher_code"]).fillna("").values
+    pa_mu = M.pa_frame(ibb_as_bb(p_tr), report=False)              # 12-02 — 2-0 · 3-0 · 3-1 고의4구 = 볼넷(사본)
+    pa_mu["_pc"] = _nc.code_str(pa_mu["pitcher_code"]).fillna("").values          # 던진 투수 — 구원 판별 · 첫 투수 흐름
+    if "rec_pitcher_code" not in pa_mu.columns:                                    # 12-02 사용자 — 결과 세기는 기록 투수(규칙 9.16⒣, 1번이 만든 칸)
+        raise KeyError("타석표에 `rec_pitcher_code`(기록 투수) 칸이 없습니다 — 1번(_1_collect)을 다시 돌려 `kbo_*.csv` 를 새로 만드세요")
+    pa_mu["_rpc"] = rec_codes(pa_mu)
     lg, n_lg = M.league_vector(pa_mu)
     return dict(bat=bat.drop_duplicates("code").set_index("code"),
                 gr=gr.drop_duplicates("code").set_index("code"), lam=float(lam),
@@ -265,11 +292,11 @@ def matchup_backtest(prep, team, res, max_pa=18, min_pa_pit=50, pit_q=None):
             tv, _ = _pvec(pa_mu, (pa_mu.field_team == opp) & (pa_mu.pitcher_role == "선발"), lg, kp)
             team_cache[opp] = (tv, _share(st_tr, st_tr.team == opp, lg_share)[0])
         tv, team_share = team_cache[opp]
-        m_sp = (pa_mu._pc == sc) & (pa_mu.field_team == opp)
+        m_sp = (pa_mu._rpc == sc) & (pa_mu.field_team == opp)          # 12-02 사용자 — 상대 선발 벡터는 기록 투수(규칙 9.16⒣ — 새 길과 같게)
         n_sp = int(m_sp.sum())
         has = bool(pit_q["규정"].get(sc, False)) if pit_q is not None else n_sp >= min_pa_pit
         sv = _pvec(pa_mu, m_sp, lg, kp)[0] if has else dict(lg)
-        bv, _ = _pvec(pa_mu, (pa_mu.field_team == opp) & (pa_mu.pitcher_role == "구원") & (pa_mu._pc != sc), lg, kp)
+        bv, _ = _pvec(pa_mu, (pa_mu.field_team == opp) & (pa_mu.pitcher_role == "구원") & (pa_mu._rpc != sc), lg, kp)      # 구원 여부는 던진 투수 흐름 그대로, 그 선발 몫(기록 투수)만 뺌
         sh, n_st = _share(st_tr, (st_tr.code == sc) & (st_tr.team == opp), team_share)
         r = {"팀": team, "game_id": gid, "날짜": g.game_date.iloc[0], "상대": opp, "상대선발": slab,
              "선발학습타석": n_sp, "선발학습등판": n_st, "선발벡터": has,

@@ -38,7 +38,7 @@ from _3_engine import (AdvParams, LineupEvaluator, IdEvaluator, evaluate_all, ev
                        estimate_gidp, estimate_fc, gidp_opportunity_rate)
 
 TEAM_CODE = {"한화": "HH", "KIA": "HT", "KT": "KT", "LG": "LG", "롯데": "LT", "NC": "NC", "두산": "OB",
-             "SSG": "SK", "삼성": "SS", "키움": "WO"}
+             "SSG": "SK", "삼성": "SS", "히어로즈": "WO"}
 FIELD = ["포수", "1루수", "2루수", "3루수", "유격수", "좌익수", "중견수", "우익수"]
 DH = "지명타자"
 

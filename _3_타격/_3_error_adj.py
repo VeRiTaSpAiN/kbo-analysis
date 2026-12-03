@@ -493,7 +493,7 @@ def errors_of(R):
 # ───────────────────────────────────────── 실책 순간 그 자리 야수
 _RX_SUB = re.compile(r"^(\S+)\s+(.+?)\s*:\s*(\S+)\s+(.+?)\s*\(으\)로 교체")
 _RX_MOV = re.compile(r"^(\S+)\s+(.+?)\s*:\s*(\S+?)\(으\)로 수비위치 변경")
-_TEAM = {"HH": "한화", "HT": "KIA", "KT": "KT", "LG": "LG", "LT": "롯데", "NC": "NC", "OB": "두산", "SK": "SSG", "SS": "삼성", "WO": "키움"}
+_TEAM = {"HH": "한화", "HT": "KIA", "KT": "KT", "LG": "LG", "LT": "롯데", "NC": "NC", "OB": "두산", "SK": "SSG", "SS": "삼성", "WO": "히어로즈"}
 _FPOS = {k: v for k, v in POS.items() if v >= 1}
 
 

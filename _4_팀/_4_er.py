@@ -19,7 +19,7 @@ import os
 import numpy as np
 import pandas as pd
 
-TEAM = {"HH": "한화", "HT": "KIA", "KT": "KT", "LG": "LG", "LT": "롯데", "NC": "NC", "OB": "두산", "SK": "SSG", "SS": "삼성", "WO": "키움"}
+TEAM = {"HH": "한화", "HT": "KIA", "KT": "KT", "LG": "LG", "LT": "롯데", "NC": "NC", "OB": "두산", "SK": "SSG", "SS": "삼성", "WO": "히어로즈"}
 
 
 KBO_ER_CSV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "공식페이지", "KBO_팀자책.csv")

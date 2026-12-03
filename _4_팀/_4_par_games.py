@@ -285,7 +285,7 @@ def pool_slim(fn, tasks, nw, payload, on_done, sea_keep=SEA_KEEP, s_keep=S_KEEP)
 #   ④ 부를 때마다 첫 경기 날짜를 부모가 원래 식으로 계산해 날짜 재료 파일과 견줌 — 다르면 날짜 재료를 안 쓰고 예전 방식으로
 # 날짜 재료는 같은 재료(시즌 재료의 칸들 · 설정(MY_TEAM 빼고) · 주루 기회 · 주루 무게 · 모듈 파일)면 부 · 팀이 달라도 다시 씀(`_mat_fp`).
 # 실측(11-19, 2026-07-03 한 경기 · 3번 7부 5,000번): 자식 1.62 → 0.76GB · 저장 파일은 바이트까지 같음.
-MAT_DROP = ("pa_m", "prior_m", "prior2_m", "prior_more_m", "prior_more", "gb")   # 경기를 굴리는 자식에게 안 넘기는 시즌 재료 칸(날짜 재료를 만들 때만 씀)
+MAT_DROP = ("pa_m", "prior_m", "prior2_m", "prior_more_m", "prior_more", "gb", "pa_f", "prior_f", "prior2_f")   # 경기를 굴리는 자식에게 안 넘기는 시즌 재료 칸(날짜 재료를 만들 때만 씀)
 MAT_FULL_GB = 1.7        # 시즌 재료를 다 가진 자식 하나(날짜 재료를 못 쓸 때의 자식) — 11-19 실측 1.62 ~ 1.67GB
 MAT_SLIM_GB = 0.85       # 줄인 재료로 경기를 굴리는 자식 하나 — 11-19 실측 0.46 ~ 0.80GB(3번 7부 5,000번 0.77 ~ 0.80)
 _MATS = {}               # 부모 — {지문: {"dir" 임시 폴더, "full" 전체 재료 파일, "refs" 재료(지문의 id 가 다시 쓰이지 않게 잡아 둠)}}
@@ -532,7 +532,7 @@ def _mat_fp(sea, rr, xo):
     pax = (len(P), float(P.runs.fillna(0).sum()) if "runs" in P else 0.0, str(P.game_id.iloc[0]) if len(P) else "", str(P.game_id.iloc[-1]) if len(P) else "")
     return (_sea_sig(sea), _sea_sig(xo.SEA), id(rr.OPS), id(xo.OPS), pax, tuple(sorted(rr.RUN_W.items())), tuple(sorted(xo.RUN_W.items())),
             str(rr.season), repr(sorted(rr.run_k.items())), _code_stamp(),
-            _side_sig(sea), _side_sig(xo.SEA))               # 11-26 — 선 쪽 고정 표 지문 · 손 표의 "S" 선수(손 표는 제자리에서 고쳐 id 가 그대로)
+            _side_sig(sea), _side_sig(xo.SEA), __import__("_4_ver").exc_stamp())               # 11-30 엔진 제외 판정표 지문 · 11-26 — 선 쪽 고정 표 지문 · 손 표의 "S" 선수(손 표는 제자리에서 고쳐 id 가 그대로)
 
 
 def _mat_sweep():
@@ -578,7 +578,9 @@ def _mat_reg(sea, rr, xo):
             _mat_drop(k)
         mdir = tempfile.mkdtemp(prefix=f"kbo_mat_{os.getpid()}_")
         full = os.path.join(mdir, "full.pkl")
-        pm = getattr(xo.SEA, "pa_m", None)                    # PAX 가 시즌 재료의 pa_m 과 같은 표면 한 번만 적음
+        pm = getattr(xo.SEA, "pa_f", None)                    # PAX 가 시즌 재료의 흐름용 틀(pa_f — 11-30 전에는 pa_m)과 같은 표면 한 번만 적음
+        if pm is None:
+            pm = getattr(xo.SEA, "pa_m", None)
         xf = Xof(pm, xo.OPS, xo.SEA, xo.RUN_W) if (pm is not None and pm is not xo.PAX and len(pm) == len(xo.PAX) and pm.equals(xo.PAX)) else xo
         with open(full, "wb") as f:
             pickle.dump({"SEA": sea, "RR": rr, "X": xf}, f, protocol=4)
@@ -1443,7 +1445,9 @@ def swaps_for(OPS, RUN_W, season, run_k, PA, SEA):
     if k not in _SW_MEMO:
         _SW_MEMO.clear()
         pax = SP.drop_pos(PA, before=SEA.season)     # 11-26 — 노트북 X_OF 와 같게(그 시즌 전 타석 수로 가름)
-        pm = getattr(SEA, "pa_m", None)       # 11-19 — 시즌 재료의 pa_m 이 같은 표면 그 표를 가리킴(자식에게 같은 표를 두 번 넘기지 않게 — 값은 같음)
+        pm = getattr(SEA, "pa_f", None)       # 11-19 — 시즌 재료의 표가 같은 표면 그 표를 가리킴(자식에게 같은 표를 두 번 넘기지 않게 — 값은 같음). 11-30 — 흐름용 틀 pa_f(= `SP.drop_pos`)
+        if pm is None:
+            pm = getattr(SEA, "pa_m", None)
         if pm is not None and len(pm) == len(pax) and pm.equals(pax):
             pax = pm
         _SW_MEMO[k] = {"RR_of": RRof(OPS, RUN_W, season, run_k), "X_of": Xof(pax, OPS, SEA, RUN_W)}
@@ -1698,6 +1702,8 @@ def split_games(fn, kw, arg="games", swaps=None, n_workers=None, per_worker_gb=0
 
     def _done(t, r):
         out[r[0]] = r[1]; cnt[0] += len(t[1])
+        import _4_ver as _VER
+        _VER.progress(cnt[0], len(G), label)                 # 11-30 — 실행 시간 규칙: 도는 중 '끝날 예상'을 멈추는 선과 견줌(넘어도 멈추지 않고 알림만)
         if log:
             left = (time.time() - t0) / max(cnt[0], 1) * (len(G) - cnt[0])
             log(f"  {label}[{cnt[0]}/{len(G)}경기] 경과 {_fmt(time.time() - t0)} · 남은 예상 {_fmt(left)}")
