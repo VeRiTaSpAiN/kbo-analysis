@@ -50,6 +50,7 @@ import _4_lineup_tier as TIER
 import _4_pen_pick as PP
 import _4_roster as RO
 import _4_roster27 as R27       # 12-03 사용자 — 날짜별 7번 그날 1군 검사(선수명단 CSV · 기록 사슬 — `day_check`)
+import _4_daylist as DL         # 12-03 열셋째 사용자 — 경기 전 1군 명단 받기 · 명단 CSV · 월별 엑셀
 import _4_league as LG
 import _4_par_games as PAR
 import _4_ver as VER
@@ -345,7 +346,7 @@ NOTE_STAGE = {1: "예상1", 2: "예상2", None: "경기 후"}                   
 NOTE_SKIP = ("인원 ", "기록 사슬 없음")                                   # 날마다 모든 팀에 붙는 줄(팀 인원 · '개막' 줄 없는 팀)은 쌓지 않음 — 셀 출력에만
 NOTE_KINDS = (("선수명단에 없음", "명단에 없음"), ("선수명단에 다른 팀", "다른 팀으로 있음"), ("같은 이름 다른 코드", "동명이인"),
               ("선수명단 구분", "구분 다름"), ("기록 사슬과 다름", "기록 사슬과 다름"), ("기록 사슬 — 코드를 못 찾아", "기록 줄 코드 못 찾음"),
-              ("같은 팀 투수 · 타자", "투수 타자 겹침"))                     # `day_check` · `Engine._day_check` 의 '왜' 글 머리 → 알림 종류(모르는 글은 '기타')
+              ("같은 팀 투수 · 타자", "투수 타자 겹침"), ("등록말소와 다름", "등록말소와 다름"))      # `day_check` · `Engine._day_check` · `_4_daylist.compare` 의 '왜' 글 머리 → 알림 종류(모르는 글은 '기타')
 
 
 def note_path(folder, season, tag=""):
@@ -378,13 +379,18 @@ def unchecked_notes(path):
 
 
 STOP_KIND = "멈춤"                                                         # 12-03 사용자 — 날짜 셀이 멈춘 까닭도 같은 파일에(그날마다)
+FETCH_FAIL = "받기 실패"                                                   # 12-03 열셋째 — 경기 전 명단을 못 받음(그날마다 · 그날은 지금 길로 굴림)
+XLSX_KIND = "엑셀"                                                         # 12-03 열셋째 — 월별 엑셀을 못 씀(열려 있음) · 자리 모자람 · 엑셀 고침 · 이름 못 찾음(그날마다)
+DAILY_KINDS = (STOP_KIND, FETCH_FAIL, XLSX_KIND)                          # 같은 알림이라도 날짜마다 한 줄씩 쌓는 종류
 
 
 def note_key(r):
     """같은 알림인지 가르는 열쇠(파일 줄 dict). 12-03 열째 사용자 — (팀 · 선수 · 코드 · 알림 종류)가 처음 나온 날에만 쌓음(이름이 빈칸인 임시 코드 선수는 코드로 갈림).
     '멈춤'은 멈춘 날짜 · 단계마다 한 줄(같은 날 같은 단계를 다시 돌려 또 멈추면 안 쌓음)."""
-    if r["알림 종류"] == STOP_KIND:
-        return (STOP_KIND, r["날짜"], r["단계"], r["팀"], r["선수"], r["코드"], r["내용"])
+    if r["알림 종류"] in DAILY_KINDS:
+        return (r["알림 종류"], r["날짜"], r["단계"], r["팀"], r["선수"], r["코드"], r["내용"])
+    if r["알림 종류"] == "등록말소와 다름":                                   # 12-03 열셋째 — 방향(받은 명단에만 / 등록 · 말소 쪽에만)마다 따로 처음 한 번
+        return (r["팀"], r["선수"], r["코드"], r["알림 종류"], r["내용"])
     return (r["팀"], r["선수"], r["코드"], r["알림 종류"])
 
 
@@ -566,10 +572,12 @@ class Engine:
       SCHED · SP_CSV · LU_CSV · LEDGER_DIR · DAY_REC · FOLDER   일정 표 · 날짜 표 둘 · 장부 폴더 · 날짜 배율 기록 · 경기마다 저장 폴더
       SEASON · PRIOR · TEAMS · MY_TEAM · N_SIM_1(① 굴리는 수) · N_SIM_2(② 굴리는 수) · N_REVIEW(③) · N_WORKERS · W_GB · RH(파일 이름 꼬리) · stadium(홈 팀, 날짜, 표에 적힌 구장) → 구장 이름
       AUTO_GROUP   기록이 한 줄도 없는 선수의 묶음을 이름 · 생년으로 자동 판정해도 되나(리허설 = True — 타석표 전체가 이름을 앎). False(실전)면 묶음을 모르는 선수가 있을 때 멈추고 물음
-      LIST_CSV     선수명단 CSV(12-03 사용자 — `결과/선수명단_2026기준.csv` 꼴). ① ② 그날 1군을 이 파일로 검사(`_4_roster27.day_check` — 멈춤 · 알림, 명단은 안 바꿈)"""
+      LIST_CSV     선수명단 CSV(12-03 사용자 — `결과/선수명단_2026기준.csv` 꼴). ① ② 그날 1군을 이 파일로 검사(`_4_roster27.day_check` — 멈춤 · 알림, 명단은 안 바꿈)
+      DAY_LIST_CSV · XLSX_DIR · FETCH   12-03 열셋째 사용자 — 경기 전 1군 명단 CSV(`_4_daylist`) · 월별 명단 엑셀 폴더 · 사이트에서 받나(실전 True · 리허설 False = 2026 원본으로 대신).
+                   ② = 그날 받은 명단이 정본(없으면 지금 길) · ① = 그 팀 마지막 경기 날 받은 명단 + 그 뒤 등록 · 말소(없으면 지금 길)"""
     NEED = ("SEA", "SEA3", "PA", "ROS", "PAX", "MOVES_CSV", "OUT_C", "ENT0", "find", "TEMP", "PICK", "RR_of", "X_of", "X_of3", "swaps3", "FP", "FP0", "FP3", "ENT_OF",
             "RUN_W", "tag", "SCHED", "SP_CSV", "LU_CSV", "LEDGER_DIR", "DAY_REC", "FOLDER", "SEASON", "PRIOR", "TEAMS", "MY_TEAM", "N_SIM_1", "N_SIM_2", "N_REVIEW", "N_WORKERS",
-            "W_GB", "RH", "stadium", "AUTO_GROUP", "LIST_CSV")
+            "W_GB", "RH", "stadium", "AUTO_GROUP", "LIST_CSV", "DAY_LIST_CSV", "XLSX_DIR", "FETCH")
     N_OF = {"①": "N_SIM_1", "②": "N_SIM_2"}
 
     def __init__(self, log=print, **kw):
@@ -594,6 +602,7 @@ class Engine:
         self._memo, self._memo_at, self._keep = {}, None, []
         self.DAY_NOTES = []      # 12-03 — 그날 1군 검사 알림(`day_check` — 날짜 · 단계 · 팀 · 선수 · 코드 · 왜) 쌓음(노트북이 표로 볼 수 있게)
         self._note_wait = []     # 12-03 열째 — 명단 알림 파일에 쓰지 못한 것(날짜 셀 끝에 다시 씀)
+        self._xlsx_said = None   # 12-03 열셋째 — '엑셀 파일 없음' 을 파일마다 한 번만 찍음
         # {투타: {선수 코드: 타석표에 그 구실로 처음 나온 날짜}} — '그 날짜 전 기록이 한 줄도 없는 선수'를 가리는 데 씀(타자 기록만 있는 선수가 투수로 올라오면 투수로는 기록 없음)
         self.FIRST = {kd: {int(c): str(d)[:10] for c, d in self.PA.groupby(col).game_date.min().items()} for kd, col in (("타자", "batter_code"), ("투수", "pitcher_code"))}
 
@@ -672,9 +681,9 @@ class Engine:
 
     # ---- 그날 재료(날짜가 바뀌거나 날짜 표 파일이 바뀌면 버림)
     def _stamp(self):
-        """날짜 표 두 파일 · 1군 등록 말소 기록의 (크기, 고친 시각) — 같은 커널에서 날짜 표에 줄을 더한 뒤 같은 셀을 다시 돌리면 그날 재료(명단에 넣은 선발 · 라인업 타자)를 새로 만들게."""
+        """날짜 표 두 파일 · 1군 등록 말소 기록 · 선수명단 · 경기 전 명단 CSV 의 (크기, 고친 시각) — 같은 커널에서 파일에 줄을 더한 뒤 같은 셀을 다시 돌리면 그날 재료(명단 · 선발 · 라인업 타자)를 새로 만들게."""
         out = []
-        for p in (self.SP_CSV, self.LU_CSV, self.MOVES_CSV, self.LIST_CSV):
+        for p in (self.SP_CSV, self.LU_CSV, self.MOVES_CSV, self.LIST_CSV, self.DAY_LIST_CSV):
             try:
                 st = os.stat(p)
                 out.append((st.st_size, st.st_mtime_ns))
@@ -713,10 +722,23 @@ class Engine:
         ① = 전날까지 줄 + 그 날짜 '개막' 줄 · 당일 결장 안 뺌 / ② = 그 날짜 줄까지 · 당일 결장 뺌(`_4_roster.today` · `apply_moves` 의 stage)."""
         def make():
             e, src = RO.today(self.ROS, self.OUT_C, date, self.TEAMS, self.SEASON, fallback=self.ENT0, log=None, stage=st)
+            L = self._m(date, "daylist", lambda: DL.read_list(self.DAY_LIST_CSV))
+            if st == 1:                                           # 12-03 열셋째 사용자 — ① 출발점 = 그 팀 마지막 경기 날 받은 명단(없으면 직전 경기 명단) — 그 뒤 등록 · 말소는 아래 `apply_moves` 가 더함
+                for t in self.TEAMS:
+                    g = RO.last_game_date(self.ROS, t, date, self.SEASON)
+                    x = DL.team_ent(L, g, t) if g else None
+                    if x is not None:
+                        e[t], src[t] = x, f"받은 명단({g})"
             moves = self._m(date, "moves", lambda: RO.read_moves(self.MOVES_CSV))      # 파일이 바뀌면 `_m` 이 버리고 다시 읽음
             e, note = RO.apply_moves(e, moves, self.ROS, date, self.SEASON, self.find, self.OUT_C, log=None, stage=st)
+            src = {t: src[t] + (f" + {note[t]}" if t in note else "") for t in self.TEAMS}
+            if st == 2:                                           # 12-03 열셋째 사용자 — ② = 그날 받은 명단이 정본(없는 팀은 지금 길). 지금 길과 다르면 '등록말소와 다름' 알림
+                got = {t: x for t in self.TEAMS if (x := DL.team_ent(L, date, t)) is not None}
+                self._put_notes(DL.compare(got, e, date), "경기 전 예상2 · 받은 명단")
+                for t, x in got.items():
+                    e[t], src[t] = x, "그날 받은 명단(" + " · ".join(sorted(set(L[(L.날짜 == date) & (L.팀 == t)].출처))) + ")"
             self._day_check(e, date, st, moves)
-            return e, {t: src[t] + (f" + {note[t]}" if t in note else "") for t in self.TEAMS}
+            return e, src
         return self._m(date, ("ent", st), make)
 
     def _day_check(self, e, date, st, moves):
@@ -759,9 +781,115 @@ class Engine:
                 self.log(f"   ⚠ 명단 알림을 쌓지 못함({type(e).__name__}: {e}) — 날짜 셀 끝에 다시 씁니다")
             return []
         if add and self.log:
-            self.log(f"   오늘 새 명단 알림 {len(add)}건({lab}" + (" · 멈춤" if kind else "") + "):\n"
+            self.log(f"   오늘 새 명단 알림 {len(add)}건({lab}" + (f" · {kind}" if kind else "") + "):\n"
                      + "\n".join(f"     {r['알림 종류']} — {r['팀']} {r['선수']}" + (f"({r['코드']})" if r["코드"] else "") + f" — {r['내용']}" for r in add))
         return add
+
+    # ---- 경기 전 1군 명단(12-03 열셋째 사용자 — `_4_daylist`)
+    def fetch_day(self, day):
+        """그날 경기 가운데 명단 CSV 에 아직 없는 경기의 경기 전 1군 명단을 받아 덧붙이고(실전 = 사이트 · 리허설 = 2026 원본), 월별 엑셀 그날 시트에 적거나 되읽음.
+        못 받은 경기는 명단 알림 '받기 실패'(그날은 지금 길로 굴림). 실전에서 그 날짜가 아직 오지 않았으면 받지 않음(① 은 전날 굴리므로)."""
+        date = day.date
+        L = DL.read_list(self.DAY_LIST_CSV)
+        todo = [g for g in day.games if gkey(g) not in DL.games_of(L, date)]
+        rows, fails, src = [], [], DL.SRC_FETCH if self.FETCH else DL.SRC_RAW
+        if todo and self.FETCH:
+            today = datetime.datetime.now(KST).date().isoformat()
+            if date > today:
+                self.log(f"  명단 받기 — {date} 는 아직 경기 날이 아님(오늘 {today}) — 받지 않음")
+            else:
+                if date < today:                                  # 지난 날을 뒤늦게 받으면 경기 뒤 응답(교체로 나온 선수가 Lineup 에 섞임) — 출처에 표시
+                    src = DL.SRC_FETCH + "(경기 뒤)"
+                    self.log(f"  ⚠ 명단 받기 — {date} 는 지난 날(오늘 {today}) — 경기 뒤 화면이라 출처를 '{src}'로 적음")
+                rows, fails = DL.fetch_games(todo, self.SEASON, log=self.log)
+        elif todo:
+            miss = []
+            for g in todo:
+                try:
+                    r = DL.from_raw(_paths.RAW, g, self.SEASON)
+                except DL.FetchFail as e:                         # 원본에 두 팀 명단이 다 없음(반쪽) — 알림 · 그 경기는 지금 길
+                    fails.append((g, f"리허설 원본 — {e}"))
+                    continue
+                if r is None:
+                    miss.append(f"{g['원정']} @ {g['홈']}")
+                rows += r or []
+            if miss:
+                self.log(f"  명단 받기(리허설) — 원본 없는 경기 {len(miss)}개(아직 안 치렀거나 수집 전 — 지금 길로 굴림): " + " · ".join(miss))
+        new = DL.append_list(self.DAY_LIST_CSV, rows, src) if rows else 0
+        if rows:
+            self.log(f"  명단 받기({src}) — {len({DL._gk(r) for r in rows})}경기 · {new}줄 → {os.path.basename(self.DAY_LIST_CSV)}")
+        if fails:
+            self._put_notes([{"날짜": date, "단계": 2, "팀": f"{g['원정']} @ {g['홈']}", "선수": "", "코드": None, "왜": f"받기 실패 — {why}"} for g, why in fails],
+                            "명단 받기", kind=FETCH_FAIL)
+        self.xlsx_day(day)
+
+    def xlsx_day(self, day):
+        """월별 엑셀 그날 시트 — 팀 단위로: 명단 CSV 에 있는데 시트에 한 명도 없는 팀은 적고(처음 · 늦게 받은 경기 · 지난번 파일이 열려 있던 날),
+        시트에 이름이 있는 팀은 되읽어 CSV 와 다르면 그 팀 줄만 '엑셀 고침'으로 바꿈(다른 팀 줄은 그대로). 더블헤더 팀 · 구분을 모르는 새 선수는 안 바꾸고 알림.
+        파일이 열려 있거나 꼴이 다르면 알림을 남기고 CSV 로 굴림. 폴더를 안 주면(리허설) 아무것도 안 함 · 파일이 없으면 한 번 알림."""
+        if not self.XLSX_DIR:
+            return
+        date = day.date
+        p = DL.xlsx_path(self.XLSX_DIR, self.SEASON, date)
+        if not os.path.exists(p):
+            if self._xlsx_said != p:
+                self._xlsx_said = p
+                self.log(f"  엑셀 없음({os.path.basename(p)}) — 명단은 CSV 로만")
+            return
+        L = DL.read_list(self.DAY_LIST_CSV)
+        mine = L[L.날짜 == date].to_dict("records")
+        if not mine:
+            return
+        note = lambda why: self._put_notes([{"날짜": date, "단계": 2, "팀": "", "선수": "", "코드": None, "왜": why}], "엑셀", kind=XLSX_KIND)
+        known = {(r["선수"], DL.XLSX_TEAM.get(r["팀"], r["팀"])): int(r["코드"]) for r in mine}
+        try:
+            got, lost, pos = DL.read_xlsx(p, date, known=known)
+            if got is None:
+                note(f"엑셀에 {date} 시트가 없음({os.path.basename(p)})")
+                return
+            csv_set = {}
+            for r in mine:
+                csv_set.setdefault(r["팀"], set()).add(int(r["코드"]))
+            new_teams = sorted(t for t in csv_set if t not in got)
+            if new_teams:                                                 # 시트에 한 명도 없는 팀 → 적음
+                st, k = DL.write_xlsx(p, date, [r for r in mine if r["팀"] in new_teams])
+                self.log(f"  엑셀 {os.path.basename(p)} {date} — {st}" + (f" {k}명" if k else "") + f"({' · '.join(new_teams)})")
+                if st.startswith("자리 모자람"):
+                    note(f"엑셀 {st}(이 팀들 {' · '.join(new_teams)} 은 한 줄도 안 적음 — 명단은 CSV 로)")
+        except DL.XLSX_ERRORS as e:
+            note(f"엑셀을 열거나 쓰지 못함({type(e).__name__}) — 파일이 열려 있으면 닫고 이 셀을 다시 돌리면 적힘 · 이번에는 CSV 로 굴림")
+            self.log(f"  ⚠ 엑셀 {os.path.basename(p)} 을 쓰지 못함({type(e).__name__}: {e}) — CSV 로 굴림")
+            return
+        if lost:                                                          # 되읽기 — 코드를 못 찾은 이름이 있으면 CSV 를 안 바꿈(조용히 빼지 않게)
+            note(f"엑셀 이름 못 찾음 {len(lost)}명: " + " · ".join(lost[:10]) + " — 선수명단 시트에 없거나 동명이인(팀 · 생년 칸을 채우면 찾음)")
+            return
+        games_of = {}
+        for g in day.games:
+            for t in (g["원정"], g["홈"]):
+                games_of.setdefault(t, []).append(g)
+        old = {(r["팀"], int(r["코드"])): r for r in mine}
+        out, fix, skip = [], [], []
+        for t in sorted(set(got) & set(csv_set)):
+            if got[t] == csv_set[t]:
+                continue
+            gs = games_of.get(t) or []
+            unknown = [c for c in got[t] if (t, c) not in old and pos.get(c) in ("", None)]
+            if len(gs) != 1 or unknown:
+                skip.append(f"{t}(" + ("더블헤더" if len(gs) > 1 else "그날 경기 없음" if not gs else f"구분 모르는 선수 {sorted(unknown)}") + ")")
+                continue
+            g = gs[0]
+            for c in sorted(got[t]):
+                o = old.get((t, c)) or {}
+                kd = o.get("구분") or ("투수" if pos.get(c) == "투수" else "타자")
+                out.append({"날짜": date, "원정": g["원정"], "홈": g["홈"], "더블헤더": str(g.get("더블헤더") or "0"), "팀": t, "구분": kd,
+                            "출전": o.get("출전", ""), "타순": o.get("타순", ""), "선수": o.get("선수", ""), "코드": str(c)})
+            fix.append((t, len(got[t] - csv_set[t]), len(csv_set[t] - got[t])))
+        if skip:
+            note("엑셀과 CSV 가 다르지만 안 바꿈: " + " · ".join(skip))
+        if fix:
+            DL.replace_teams(self.DAY_LIST_CSV, date, {t for t, _, _ in fix}, out)
+            note("엑셀 고침 — " + " · ".join(f"{t} 엑셀에만 {a}명 · CSV 에만 {b}명" for t, a, b in fix) + " → 그 팀 명단 CSV 를 엑셀대로 바꿈")
+            self.log("  엑셀 고침 — " + " · ".join(f"{t}(+{a} −{b})" for t, a, b in fix))
 
     def _group_of(self, date):
         """그 날짜 엔진 묶음 판정 함수(코드, 투타) → 묶음 — 시즌 재료 `GroupBase` + 고정 표(명단변동 CSV · 임시 선수 파일 · 등록 말소 기록 '묶음' 칸). 묶음 기준점을 안 쓰면 None."""
@@ -863,7 +991,7 @@ class Engine:
 
     # ---- 열쇠
     def version(self):
-        return repr(VER.code(SS, PP.RS, LV, "_4_live_ind", "_4_pen_pick", IND, "_4_pitchseq", "_4_lineup_tier", "_4_roster", "_4_alt_park", "_4_day"))
+        return repr(VER.code(SS, PP.RS, LV, "_4_live_ind", "_4_pen_pick", IND, "_4_pitchseq", "_4_lineup_tier", "_4_roster", "_4_alt_park", "_4_day", "_4_daylist"))
 
     def _marks(self, date, st):
         """그 날짜 · 그 단계의 (손 표, 그날 구장 상황 배율 값 지문) — `_4_season_ind.game_marks` 가 수집된 경기에 붙이는 몫과 같은 재료(두 겹: 입력이 같으면 기록에서 읽음)."""
@@ -1056,6 +1184,7 @@ class Engine:
             return None
         done = False
         try:
+            self.fetch_day(day)                                   # 12-03 열셋째 사용자 — 받기 → 적기(CSV · 엑셀) → 검사(아래 ent) → 예상2 순서
             out = self._하루_굴리기(n, day)
             done = True
             return out
