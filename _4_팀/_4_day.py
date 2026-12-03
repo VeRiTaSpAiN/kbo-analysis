@@ -852,7 +852,8 @@ class Engine:
                 csv_set.setdefault(r["팀"], set()).add(int(r["코드"]))
             new_teams = sorted(t for t in csv_set if t not in got)
             if new_teams:                                                 # 시트에 한 명도 없는 팀 → 적음
-                st, k = DL.write_xlsx(p, date, [r for r in mine if r["팀"] in new_teams])
+                prev = {int(r["코드"]): r["팀"] for r in L[L.날짜 < date].sort_values("날짜").to_dict("records")}      # 그 선수의 가장 최근 명단 CSV 팀(이적 판단)
+                st, k = DL.write_xlsx(p, date, [r for r in mine if r["팀"] in new_teams], prev_team=prev)
                 self.log(f"  엑셀 {os.path.basename(p)} {date} — {st}" + (f" {k}명" if k else "") + f"({' · '.join(new_teams)})")
                 if st.startswith("자리 모자람"):
                     note(f"엑셀 {st}(이 팀들 {' · '.join(new_teams)} 은 한 줄도 안 적음 — 명단은 CSV 로)")

@@ -12,7 +12,7 @@
          (경기 뒤 원본에는 교체로 나온 선수도 Lineup 에 있어 후보 · 불펜에 들어감 — 명단 전체(Entry ∪ Lineup)는 경기 전과 같음)
   엑셀   E(선수명)만 적음. 그 선수가 엑셀 선수명단 시트와 다른 팀(이적 · 명단에 없음)이거나 동명이인이면 D(팀명)도, 동명이인이면 L(생년)도.
          G · H(1군 · 2군)는 비우고 I(부상)는 받은 곳에 부상 표시가 있을 때만(지금은 없음 — 2027 시범경기 때 정함). 이미 적힌 선수는 다시 안 적음.
-         자리(300줄)가 모자라면 한 줄도 안 적고 알림. 파일이 열려 있으면(OSError) 호출한 쪽이 알림을 남기고 CSV 로 굴림.
+         자리(시트 줄 수를 읽음 — 9 · 10월 350줄 · 나머지 300줄, 12-03 열넷째 사용자)가 모자라면 한 줄도 안 적고 알림. 파일이 열려 있으면(OSError) 호출한 쪽이 알림을 남기고 CSV 로 굴림.
   되읽기 그날 시트의 E · D · L(글자로 적힌 칸)과 선수명단 시트(선수명 · 팀명 · 선수코드 · 생년)로 코드를 찾음 — 수식 칸은 저장값이 비어 있어 안 읽음.
          CSV 와 다르면 그날 줄을 출처 '엑셀 고침'으로 바꿔 씀(CSV 에 그날 줄이 있을 때만 — 엑셀에만 손으로 적은 날은 건드리지 않음).
 """
@@ -39,7 +39,6 @@ WAIT = 10.0                                   # 사용자 규칙 — 연달아 �
 KST = datetime.timezone(datetime.timedelta(hours=9))
 CODE_OF = {v: k for k, v in RO.TEAMS.items()}  # 팀 이름 → 경기 번호의 팀 글자(히어로즈 → WO)
 XLSX_TEAM = {"히어로즈": "키움"}                # 엑셀(선수명단 시트 · 팀 목록)은 '키움'
-XLSX_ROWS = 300                               # 날짜 시트 한 장의 자리(2 ~ 301줄)
 E_COL, D_COL, L_COL, C_COL, I_COL = 5, 4, 12, 3, 9
 XLSX_ERRORS = (OSError, zipfile.BadZipFile, InvalidFileException, KeyError, ValueError, IndexError)   # 엑셀을 못 열거나 꼴이 다름 → 알림 + CSV 로 굴림
 _STATE = {"last": 0.0, "blocked": None}       # 이 커널에서 마지막 접속 시각 · 막힘(한 번 막히면 커널을 다시 시작하기 전까지 접속하지 않음 — 피해 가지 않음)
@@ -261,9 +260,42 @@ def _sheet(wb, date):
     return wb[hit[0]] if len(hit) == 1 else None
 
 
-def _book_list(wb):
-    """선수명단 시트 → (코드 → (이름, 팀, 생년, 포지션), 이름 → 줄 수, 줄 목록 [(이름, 팀, 코드, 생년, 포지션)]). 글자 칸만 읽음."""
+def _seats(ws):
+    """날짜 시트의 자리 줄 번호 — A열(NO)이 1, 2, 3 … 으로 이어지는 줄만(9 · 10월 350 · 나머지 300). 서식만 있는 아래쪽 빈 줄 · 메모는 자리로 안 봄."""
+    out = []
+    for i, r in enumerate(ws.iter_rows(min_row=2, max_col=1, values_only=True), 2):
+        if r and r[0] == i - 1:
+            out.append(i)
+        else:
+            break
+    return out
+
+
+def _base_book(path):
+    """선수명단 시트가 앞 달 링크 수식(5 ~ 11월)이면 같은 폴더 그 시즌 첫 달 파일(글자 값 — 4월)의 선수명단을 씀. 반환 열린 책(read_only) 또는 None."""
+    folder, name = os.path.split(os.path.abspath(path))
+    head = name.rsplit("_", 1)[0]
+    for f in sorted(x for x in os.listdir(folder) if x.startswith(head + "_") and x.endswith(".xlsx") and not x.startswith("~")):
+        wb = openpyxl.load_workbook(os.path.join(folder, f), read_only=True)
+        a2 = next(wb["선수명단"].iter_rows(min_row=2, max_row=2, values_only=True), (None,))
+        if a2 and a2[0] and not str(a2[0]).startswith("="):
+            return wb
+        wb.close()
+    return None
+
+
+def _book_list(wb, path=None):
+    """선수명단 시트 → (코드 → (이름, 팀, 생년, 포지션), 이름 → 줄 수, 줄 목록 [(이름, 팀, 코드, 생년, 포지션)]). 글자 칸만 읽음.
+    그 책의 선수명단이 링크 수식뿐이면(5 ~ 11월) path 와 같은 폴더의 첫 달 파일에서 읽음(팀은 그 달 기준 — 이적은 호출한 쪽이 명단 CSV 로 봄)."""
     by, cnt, rows = {}, {}, []
+    a2 = next(wb["선수명단"].iter_rows(min_row=2, max_row=2, values_only=True), (None,))
+    if path and a2 and str(a2[0] or "").startswith("="):
+        base = _base_book(path)
+        if base is not None:
+            try:
+                return _book_list(base)
+            finally:
+                base.close()
     for r in wb["선수명단"].iter_rows(min_row=2, values_only=True):
         r = tuple(r) + (None,) * (7 - len(r))
         nm, tm, cd, pos, bi = (_txt(r[i]) for i in (0, 1, 2, 5, 6))
@@ -280,16 +312,16 @@ def _txt(v):
     return "" if v is None or (isinstance(v, str) and v.startswith("=")) else str(v).strip()
 
 
-def write_xlsx(path, date, rows, injury=None):
+def write_xlsx(path, date, rows, injury=None, prev_team=None):
     """그날 시트에 선수명을 적음(위 머리말). 반환 (상태 글자, 적은 수) — 상태 = '씀' · '이미 있음' · '시트 없음' · '자리 모자람 N > M'.
     파일을 못 열거나 못 쓰면 OSError 를 그대로 올림(호출한 쪽이 알림 · CSV 로 굴림)."""
     wb = openpyxl.load_workbook(path)
     ws = _sheet(wb, date)
     if ws is None:
         return "시트 없음", 0
-    by, cnt, _ = _book_list(wb)
+    by, cnt, _ = _book_list(wb, path)
     have, empty = set(), []
-    for i in range(2, XLSX_ROWS + 2):
+    for i in _seats(ws):                               # 자리 = A열 번호가 이어지는 줄(9 · 10월 350 · 나머지 300)
         v = ws.cell(i, E_COL).value
         e = _txt(v)
         if e:
@@ -306,7 +338,8 @@ def write_xlsx(path, date, rows, injury=None):
         b = by.get(int(r["코드"]))
         nm = b[0] if b else r["선수"]
         twin = cnt.get(nm, 0) > 1
-        put_d = twin or b is None or b[1] != tx
+        was = XLSX_TEAM.get((prev_team or {}).get(int(r["코드"]), ""), (prev_team or {}).get(int(r["코드"]), "")) or (b[1] if b else "")
+        put_d = twin or b is None or was != tx            # 이적(그 선수의 가장 최근 명단 CSV 팀 · 없으면 선수명단 팀과 다름) · 명단에 없음 · 동명이인만 팀명을 적음
         if ((nm, tx) in have) if put_d else (nm in names):
             continue
         todo.append((nm, tx if put_d else None, b[2] if (twin and b) else None, (injury or {}).get(int(r["코드"]))))
@@ -341,10 +374,12 @@ def read_xlsx(path, date, known=None):
         ws = _sheet(wb, date)
         if ws is None:
             return None, [], {}
-        by, _, rows = _book_list(wb)
+        by, _, rows = _book_list(wb, path)
         back = {v: k for k, v in XLSX_TEAM.items()}
+        team_of = {c: t for (n, t), c in (known or {}).items()}      # 그날 명단 CSV 의 팀(엑셀 이름) — 팀 칸이 빈 이적 선수를 첫 달 팀으로 돌리지 않게
         out, lost, pos = {}, [], {}
-        for r in ws.iter_rows(min_row=2, max_row=XLSX_ROWS + 1, values_only=True):
+        last = (_seats(ws) or [1])[-1]
+        for r in ws.iter_rows(min_row=2, max_row=last, values_only=True):
             r = tuple(r) + (None,) * (L_COL - len(r))
             nm = _txt(r[E_COL - 1])
             if not nm:
@@ -359,7 +394,7 @@ def read_xlsx(path, date, known=None):
             if code is None:
                 lost.append(nm + (f"({tm})" if tm else ""))
                 continue
-            team = tm or (by.get(code) or ("", ""))[1] or next((t for (n, t), c in (known or {}).items() if c == code), "")
+            team = tm or team_of.get(code) or (by.get(code) or ("", ""))[1]
             out.setdefault(back.get(team, team), set()).add(code)
             pos[code] = (by.get(code) or ("", "", "", ""))[3]
         return out, lost, pos
