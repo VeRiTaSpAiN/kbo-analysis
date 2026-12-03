@@ -12,6 +12,8 @@
 """
 import os
 
+import _1_team as TM          # 12-02 — 옛 구단 이름(키움)을 지금 이름(히어로즈)으로 바꿔 받음
+
 STATES = ("1군", "2군", "부상", "출전불가")
 GROUPS = ("신인", "외국인", "아시아쿼터")
 
@@ -51,7 +53,7 @@ def read(path):
         if ws.title == "설명":
             continue
         pit = ws.title.startswith("투수_")
-        team = ws.title[3:] if pit else ws.title
+        team = TM.canon(ws.title[3:] if pit else ws.title)      # 12-02 — 시트 이름의 옛 구단 이름도 바꿔 받음
         H, rows = _rows(ws, "투수" if pit else "선수")
         if H is None:
             continue
@@ -144,14 +146,17 @@ def group_codes(path, find):
 _KBO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHANGES_CSV = os.path.join(_KBO, "판정표", "명단변동_2027.csv")
 TEMP_CSV = os.path.join(_KBO, "판정표", "임시선수코드_2027.csv")
-CHANGE_COLS = ("날짜", "팀", "선수", "코드", "변동 종류", "전 팀", "묶음", "출처")
+CHANGE_COLS = ("날짜", "효력일", "팀", "선수", "코드", "변동 종류", "전 팀", "묶음", "출처")      # 11-30 사용자 — '효력일' 칸(그 날짜 경기부터 반영 · 개막 전 변동은 '개막')
+OPENING = "개막"                  # 효력일 값 — 그 시즌 첫 경기부터(날짜가 아직 없는 개막 전 변동)
 TEMP_COLS = ("임시 코드", "이름", "팀", "구분", "투타", "타자 투타", "포지션", "역할", "실제 코드", "메모")
-KINDS = ("재계약", "새 선수", "이적", "재계약 불가", "재계약 불가(퇴단)", "교체(빠짐)", "FA 미계약", "발표 없음(사용자 남김)", "개막")
-ADD_KINDS, DROP_KINDS = ("재계약", "새 선수", "FA 미계약", "발표 없음(사용자 남김)"),("재계약 불가", "재계약 불가(퇴단)", "교체(빠짐)")   # 11-29 사용자 — '재계약 불가(퇴단)'(키움 유토) = 재계약 불가와 같게 뺌
+KINDS = ("재계약", "새 선수", "이적", "재계약 불가", "재계약 불가(퇴단)", "교체(빠짐)", "FA 미계약", "발표 없음(사용자 남김)", "개막",
+         "방출", "은퇴", "입대", "전역")      # 11-30 사용자 — 방출 · 은퇴 · 입대 = 효력일부터 명단에서 뺌, 전역 = 입대했던 선수를 효력일부터 그 팀 명단에 다시 넣음
+ADD_KINDS, DROP_KINDS = ("재계약", "새 선수", "FA 미계약", "발표 없음(사용자 남김)", "전역"),("재계약 불가", "재계약 불가(퇴단)", "교체(빠짐)", "방출", "은퇴", "입대")   # 11-29 사용자 — '재계약 불가(퇴단)'(히어로즈 유토) = 재계약 불가와 같게 뺌
 THROW = {"좌투": "L", "우투": "R"}
 BAT = {"좌타": "L", "우타": "R", "양타": "S"}
 POS = {"포수": 2, "1루": 3, "2루": 4, "3루": 5, "유격": 6, "좌익": 7, "중견": 8, "우익": 9, "지명": 0}
 ROLES = ("선발", "구원")
+TEMP_GROUPS = GROUPS + ("국내",)   # 12-01 사용자 — 임시선수코드 파일의 '구분' 칸: 빈칸이면 멈추고 물음(국내 선수도 '국내' 라고 적음. 예전(11-29): 빈칸 = 국내)
 TEMP_MIN = 990001                 # 임시 코드 = 990001 ~ (`_4_live_ind.TEMP0` 와 같음) — 실제 선수 코드(5자리)와 겹치지 않음
 EXPAND_JUMP = 3                   # 확대 엔트리 시작일 = 8월부터 처음으로 그날 명단 인원 중앙값이 4 ~ 7월 중앙값보다 이만큼 이상 많은 날
 
@@ -185,14 +190,19 @@ def _int(v, what, i):
 
 def read_temp(path=TEMP_CSV):
     """임시선수코드_2027.csv → {임시 코드: {이름, 팀, 묶음, 구분('투수' · '타자'), 손('L' · 'R' · 'S'), 역할, 자리[번호], 실제 코드}}.
-    투타 = 좌투 · 우투(투수), 타자 투타 = 좌타 · 우타 · 양타(타자 — 비어 있으면 멈춤), 포지션 '투수' 면 투수. 투수는 역할(선발 · 구원)이 꼭 있어야 함."""
+    투타 = 좌투 · 우투(투수), 타자 투타 = 좌타 · 우타 · 양타(타자 — 비어 있으면 멈춤), 포지션 '투수' 면 투수.
+    구분 = 외국인 · 아시아쿼터 · 신인 · 국내 — **빈칸이면 멈춤**(12-01 사용자 「명단 나오면 내가 다 알려준다」 — 국내 선수도 '국내' 라고 적음).
+    투수 역할 = 선발 · 구원 · 빈칸(모름 — 자동 선발 순서에 안 넣고, 외국인이 아니면 출발점이 선발 · 구원을 합친 값 — `_4_live_ind.Temp.role`)."""
     out = {}
     for r in _read_csv(path, TEMP_COLS, "임시선수코드_2027.csv"):
+        r["팀"] = TM.canon(r["팀"])
         i, c = r["_줄"], _int(r["임시 코드"], "임시선수코드_2027.csv", r["_줄"])
         if c < TEMP_MIN or c in out:
             raise ValueError(f"임시선수코드_2027.csv {i}줄 — 임시 코드는 {TEMP_MIN} 이상 · 겹치지 않게: {c}")
-        if r["구분"] and r["구분"] not in GROUPS:
-            raise ValueError(f"임시선수코드_2027.csv {i}줄 — 구분 '{r['구분']}' 를 모름({' · '.join(GROUPS)} · 빈칸 = 국내)")
+        if not r["구분"]:
+            raise ValueError(f"임시선수코드_2027.csv {i}줄 — {r['팀']} {r['이름']}({c})의 구분이 빈칸 — 멈춤. {' · '.join(TEMP_GROUPS)} 중 무엇인지 알려 주세요(국내 선수도 '국내' 라고 적습니다)")
+        if r["구분"] not in TEMP_GROUPS:
+            raise ValueError(f"임시선수코드_2027.csv {i}줄 — 구분 '{r['구분']}' 를 모름({' · '.join(TEMP_GROUPS)} — 빈칸은 안 됨)")
         pit = r["포지션"] == "투수"
         if pit:
             if r["투타"] not in THROW:
@@ -214,12 +224,27 @@ def read_temp(path=TEMP_CSV):
     return out
 
 
-def read_changes(teams, path=CHANGES_CSV):
-    """명단변동_2027.csv → 줄 목록(날짜 순, 같은 날은 파일 순). 날짜 YYYY-MM-DD · 팀 · 변동 종류 · 코드 · 이적이면 전 팀 · 묶음을 확인, 어긋나면 멈춤."""
+def read_changes(teams, path=CHANGES_CSV, upto=None):
+    """명단변동_2027.csv → 줄 목록(효력일 순 — '개막' 먼저, 같은 효력일은 날짜 · 파일 순). 날짜 YYYY-MM-DD · 효력일('개막' 또는 YYYY-MM-DD) · 팀 · 변동 종류 · 코드 ·
+    이적이면 전 팀 · 묶음을 확인, 어긋나면 멈춤.
+    11-30 사용자 — 효력일 = 그 변동이 명단에 반영되기 시작하는 경기 날짜. **효력일 전 경기의 명단 · 결과는 절대 바뀌지 않음.**
+      upto = 그 날짜(YYYY-MM-DD)의 명단을 만들 때: 효력일이 '개막' 이거나 upto 이하인 줄만 돌려줌. None = 개막 시점 명단('개막' 줄만).
+      날짜 칸 = 알림을 받은 날(기록용 — 반영 여부는 효력일만 봄)."""
     import datetime
     rows = _read_csv(path, CHANGE_COLS, "명단변동_2027.csv")
+    if upto is not None:
+        try:
+            upto = datetime.date.fromisoformat(str(upto)[:10]).isoformat()
+        except ValueError:
+            raise ValueError(f"read_changes — upto 는 YYYY-MM-DD: {upto!r}") from None
     for r in rows:
         i = r["_줄"]
+        r["팀"], r["전 팀"] = TM.canon(r["팀"]), TM.canon(r["전 팀"])
+        if r["효력일"] != OPENING:
+            try:
+                r["효력일"] = datetime.date.fromisoformat(r["효력일"]).isoformat()
+            except ValueError:
+                raise ValueError(f"명단변동_2027.csv {i}줄 — 효력일은 '{OPENING}' 또는 YYYY-MM-DD: {r['효력일']!r}") from None
         try:
             r["날짜"] = datetime.date.fromisoformat(r["날짜"]).isoformat()
         except ValueError:
@@ -235,7 +260,8 @@ def read_changes(teams, path=CHANGES_CSV):
         if r["묶음"] and r["묶음"] not in GROUPS:
             raise ValueError(f"명단변동_2027.csv {i}줄 — 묶음 '{r['묶음']}' 를 모름({' · '.join(GROUPS)} · 빈칸 = 국내 · 기록대로)")
         r["코드"] = _int(r["코드"], "명단변동_2027.csv", i)
-    return sorted(rows, key=lambda r: (r["날짜"], r["_줄"]))
+    rows = [r for r in rows if r["효력일"] == OPENING or (upto is not None and r["효력일"] <= upto)]
+    return sorted(rows, key=lambda r: ("" if r["효력일"] == OPENING else r["효력일"], r["날짜"], r["_줄"]))
 
 
 def expand_from(ROS, season):
@@ -517,3 +543,153 @@ def with_csv_batters(R, changes, ENTRY_T, temp, LU, season, tiers):
         rows.append({"팀": t, "선수": nm, "코드": c, "결과": "CSV에서 더함", "구분": g, "주": " · ".join(POS_NAME[p] for p in main),
                      "부": " · ".join(POS_NAME[p] for p in sub), "지명 가능": "O" if dh else "", f"선발 자리({span})": how, "알림": note})
     return out, rows
+
+
+# ============================================================ 12-03 사용자 — 날짜별 7번 그날 1군 검사(선수명단 CSV · 기록 사슬)
+# 그날 1군 = `_4_day.Engine.ent`(직전 경기 수집 1군 명단 + 그 뒤 1군 등록 · 말소) 그대로. 여기서는 검사만 함(명단을 바꾸지 않음).
+LIST_NEED = ("선수코드", "팀명", "선수명", "포지션")
+LIST_GROUPS = ("외국인", "아시아쿼터", "신인", "기존")       # 선수명단 '구분' 칸(빈칸도 됨 — 모름)
+DAY_MIN = (("포수", 1), ("투수", 10), ("타자", 9))            # 12-03 사용자 ⑥ — 그날 1군에 이보다 적으면 멈춤(인원 수 자체는 알림만)
+
+
+def read_list(path):
+    """선수명단 CSV(`결과/선수명단_2026기준.csv` 꼴 — 선수코드 · 팀명 · 선수명 · 포지션, 있으면 구분) → 찾기 표
+    {"코드": {코드: [(팀, 이름, 포지션, 구분)]}, "이름": {(팀, 이름): [코드 또는 None(빈칸)]}}.
+    팀 이름은 `_1_team.canon`(키움 → 히어로즈). 파일 · 칸이 없거나, 코드가 숫자가 아니거나, 구분 값이 틀리면 모두 찍고 멈춤."""
+    import csv
+    if not path or not os.path.exists(path):
+        raise FileNotFoundError(f"선수명단 CSV 없음: {path!r} — 날짜별 7번 코드 셀 4 의 LIST_CSV 를 확인하세요")
+    by_code, by_name, bad = {}, {}, []
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        rd = csv.DictReader(f)
+        head = [str(c).strip() for c in (rd.fieldnames or [])]
+        miss = [c for c in LIST_NEED if c not in head]
+        if miss:
+            raise ValueError(f"선수명단 CSV 칸이 없음 {miss} — 파일 칸 {head}")
+        for i, r in enumerate(rd, 2):
+            r = {str(k).strip(): str(v or "").strip() for k, v in r.items() if k is not None}
+            if not any(r.values()):
+                continue
+            t, n, c, p, g = TM.canon(r["팀명"]), r["선수명"], r["선수코드"], r["포지션"], r.get("구분", "")
+            if c and not (c.isascii() and c.isdigit()):
+                bad.append(f"{i}줄 {t} {n} — 코드가 숫자가 아님: {c!r}(소수점 없이 숫자만)")
+                continue
+            if g and g not in LIST_GROUPS:
+                bad.append(f"{i}줄 {t} {n} — 구분 '{g}' 를 모름({' · '.join(LIST_GROUPS)} · 빈칸)")
+                continue
+            if c:
+                by_code.setdefault(int(c), []).append((t, n, p, g))
+            by_name.setdefault((t, n), []).append(int(c) if c else None)
+    if bad:
+        raise ValueError("선수명단 CSV 에 틀린 줄이 있습니다:\n  " + "\n  ".join(bad))
+    if not by_name:
+        raise ValueError(f"선수명단 CSV 에 선수 줄이 없음(머리줄만): {path}")
+    return {"코드": by_code, "이름": by_name}
+
+
+def day_chain(moves, date, stage, season, find=None):
+    """1군 등록 말소 기록만으로 만든 그날 1군 — 반환 ({팀: {코드}}, 코드를 못 찾은 줄 ['날짜 팀 선수(구분)']).
+    그 시즌(날짜 앞 네 자리) 줄만, 그 팀 '개막' 줄부터 등록 · 말소 · 이적을 날짜 · 순서대로. '개막' 줄이 없는 팀은 결과에 없음(이적으로 빠지는 것만 반영).
+    stage 1 = 전날까지 줄 + 그 날짜 '개막' 줄 / 그 밖 = 그 날짜 줄까지(발표 당일부터 — `_4_roster.apply_moves` 와 같은 기준).
+    코드 칸이 빈 줄은 find(이름, 팀, 투타) 로 찾음 — 못 찾은 줄은 넘기고 목록으로 돌려줌(알림. 직전 경기 뒤 줄이면 `apply_moves` 가 먼저 멈춤).
+    규칙을 고칠 때는 `_4_roster.apply_moves` 와 같이 볼 것(같은 기록을 두 곳에서 읽음)."""
+    if moves is None or not len(moves):
+        return {}, []
+    x = moves[moves.날짜.astype(str).str[:4] == str(season)]
+    up = (x.날짜 < date) | ((x.날짜 == date) & (x.구분 == "개막")) if stage == 1 else (x.날짜 <= date)
+    x = x[up].sort_values(["날짜", "순서"])
+    ros, lost = {}, []
+    for _, y in x.groupby("날짜", sort=True):
+        op = y[y.구분 == "개막"]
+        for t in dict.fromkeys(op.팀):
+            ros[t] = set()
+        for r in y.itertuples(index=False):
+            c = str(r.코드).strip()
+            c = int(float(c)) if c not in ("", "nan") else (find(r.선수, r.팀, r.투타) if find else None)
+            if c is None:
+                lost.append(f"{r.날짜} {r.팀} {r.선수}({r.구분})")
+                continue
+            if r.구분 == "이적":
+                for u in ros:
+                    ros[u].discard(int(c))
+            if r.팀 not in ros:
+                continue
+            if r.구분 in ("개막", "등록", "이적"):
+                ros[r.팀].add(int(c))
+            elif r.구분 == "말소":
+                ros[r.팀].discard(int(c))
+    return ros, lost
+
+
+def day_check(ent, date, stage, L, names=None, chain=None, group_of=None, out_c=None):
+    """날짜별 7번 그날 1군 검사(12-03 사용자) — 그날 1군(ent {팀: {"투수": [코드], "타자": [코드]}}) 선수만 봄. L = `read_list` 결과.
+    멈춤: 코드 없음 · 같은 코드가 선수명단 CSV 에 둘 이상 · 같은 코드가 그날 두 팀 1군에 · 선수명단 같은 팀 같은 이름 줄의 코드가 빈칸(같은 선수인지 모름) ·
+          포수 1 · 투수 10 · 타자 9 미만(포수는 선수명단 포지션으로 셈 — 명단 밖 선수는 포수로 안 셈).
+    알림: 선수명단에 없음 · 다른 팀으로 있음 · 같은 이름 다른 코드(동명이인 — 통과) / 선수명단 '구분' ≠ 엔진 묶음 판정(group_of(코드, 투타) — 국내는 '기존') /
+          기록 사슬(chain = `day_chain` 결과 — 같은 날 결장 out_c 는 빼고 견줌)과 다름 / 팀 인원.
+    names = {코드: 이름}. 반환 (멈춤 [dict], 알림 [dict]) — dict 칸: 날짜 · 단계 · 팀 · 선수 · 코드 · 왜."""
+    stops, notes = [], []
+    by_code, by_name, names = L["코드"], L["이름"], names or {}
+
+    def row(t, c, why, n=None):
+        return {"날짜": date, "단계": stage, "팀": t, "선수": n if n is not None else (names.get(c, "") if c is not None else ""), "코드": c, "왜": why}
+
+    where = {}
+    for t in ent:
+        for kd in ("투수", "타자"):
+            for c in ent[t].get(kd, []):
+                where.setdefault(c, []).append(t)
+    for c, ts in where.items():
+        if c is None:
+            continue
+        if len(set(ts)) > 1:
+            stops.append(row(" · ".join(sorted(set(ts))), c, "같은 코드가 그날 두 팀 이상 1군에"))
+        elif len(ts) > 1:
+            notes.append(row(ts[0], c, "같은 팀 투수 · 타자 명단에 모두 있음(인원에 두 번 셈)"))
+    for t in sorted(ent):
+        ncat = 0
+        for kd in ("투수", "타자"):
+            for c in ent[t].get(kd, []):
+                if c is None:
+                    stops.append(row(t, None, f"코드 없음({kd})"))
+                    continue
+                n = names.get(c, "")
+                allc = by_code.get(c, [])
+                if len(allc) > 1:
+                    stops.append(row(t, c, f"선수명단 CSV 에 같은 코드가 {len(allc)}줄"))
+                hit = [x for x in allc if x[0] == t]
+                same = by_name.get((t, n), []) if n else []
+                if hit:
+                    pos, grp = hit[0][2], hit[0][3]
+                elif None in same:
+                    stops.append(row(t, c, "선수명단 CSV 에 같은 팀 · 같은 이름 줄이 있는데 코드가 빈칸 — 같은 선수인지 모름(코드 칸을 채워 주세요)"))
+                    continue
+                else:
+                    why = (f"선수명단에 다른 팀({' · '.join(x[0] for x in allc)})으로 있음" if allc else
+                           "같은 이름 다른 코드(동명이인 — 통과)" if same else
+                           "선수명단에 없음" + (" — 임시 코드" if c >= TEMP_MIN else ""))
+                    notes.append(row(t, c, why))
+                    pos, grp = (allc[0][2], allc[0][3]) if allc else ("", "")
+                ncat += pos == "포수"
+                if grp and group_of is not None:
+                    eg = group_of(c, kd)
+                    eg = "기존" if eg == "국내" else eg
+                    if eg and eg != grp:
+                        notes.append(row(t, c, f"선수명단 구분 '{grp}' ≠ 엔진 묶음 판정 '{eg}'"))
+        cnt = {"포수": ncat, "투수": len(ent[t].get("투수", [])), "타자": len(ent[t].get("타자", []))}
+        low = [f"{k} {cnt[k]}(최소 {m})" for k, m in DAY_MIN if cnt[k] < m]
+        if low:
+            stops.append(row(t, None, "인원 모자람 — " + " · ".join(low) + "(포수는 선수명단 CSV 의 그 팀 줄 포지션으로만 셈)", n=""))
+        notes.append(row(t, None, f"인원 투수 {cnt['투수']} · 타자 {cnt['타자']} · 포수 {cnt['포수']}", n=""))
+        if chain is not None:
+            if t not in chain:
+                notes.append(row(t, None, "기록 사슬 없음(그 시즌 '개막' 줄이 없음) — 견주지 않음", n=""))
+            else:
+                o = (out_c or {}).get(date, {}).get(t) if stage != 1 else None
+                ch = chain[t] - (set(o["투수"]) | set(o["타자"]) if o else set())
+                now = set(ent[t].get("투수", [])) | set(ent[t].get("타자", []))
+                for c in sorted(now - ch):
+                    notes.append(row(t, c, "기록 사슬과 다름 — 지금 명단에만 있음"))
+                for c in sorted(ch - now):
+                    notes.append(row(t, c, "기록 사슬과 다름 — 기록 사슬에만 있음"))
+    return stops, notes
