@@ -66,7 +66,7 @@ import os
 import numpy as np
 import pandas as pd
 
-import _3_pinch_run as PRN          # 11-27 — 함수 안 import 를 맨 위로(저장 열쇠의 코드 지문이 따라가게 — C:\\KBO\\CLAUDE.md 규칙 10)
+import _3_pinch_run as PRN          # 11-27 — 함수 안 import 를 맨 위로(저장 열쇠의 코드 지문이 따라가게 — 작업 규칙 10)
 import _3_speed_group as SG
 import _4_season_sim as SS
 import _4_season_pit as SP_                # 12-05 사용자 1-1 — 번트 규칙 외국인 판정(`pitcher_group`), 맨 위에서(규칙 10)

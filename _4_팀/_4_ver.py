@@ -620,7 +620,7 @@ def ros_key(SS, RO, raw_dir, seasons, folder):
     """'경기별명단' 저장 열쇠 — 명단표 판 + 원본 묶음(파일 수 · 크기) + 원본 내용 md5(`raw_md5`, 11-26 K6 — 크기가 같은 정정도 잡음).
     예전 열쇠(10-17 `_4_roster.py` 파일 전체 + 같은 원본 묶음)로
     저장된 명단표는 만드는 코드(`build` · `game_roster`)가 그 뒤로 그대로라 한 번만 새 열쇠로 옮김(다시 읽는 약 400초 아낌).
-    예전 파일은 `_bak/1024_roster/_4_roster.py` — 없으면 옮기지 않고 다시 읽음.
+    예전 파일은 백업 폴더의 옛 `_4_roster.py` — 없으면 옮기지 않고 다시 읽음.
     11-26 사용자 — md5 를 더하기 전 열쇠로 저장된 명단표는 옮기지 않음(그 사이 같은 크기 정정이 있었는지 알 수 없음 → 전부 다시 읽음, 옛 파일은 `SS.cached` 가 덮어씀)."""
     scan = _raw_scan(raw_dir, seasons)                        # 11-27 (8번 ② I) — 원본 파일을 한 번만 훑어 묶음 · md5 둘 다에 씀
     stamp = (len(scan), sum(size for _, size, _ in scan))     # = `RO.raw_stamp(raw_dir, seasons)`(파일 수 · 크기 합)

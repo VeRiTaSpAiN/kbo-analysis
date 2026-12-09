@@ -32,7 +32,7 @@ import pandas as pd
 
 import _4_season_sim as SS
 import _4_season_run as RS
-import _4_live as LV          # 12-01 — ① 경기 전날 굴림의 예상 라인업(`LV.predict_lineup`) — 맨 위에서 import(C:\\KBO\\CLAUDE.md 규칙 10)
+import _4_live as LV          # 12-01 — ① 경기 전날 굴림의 예상 라인업(`LV.predict_lineup`) — 맨 위에서 import(작업 규칙 10)
 import _4_ver as VER          # 10-24 — 저장 키 판 번호(모듈 파일 전체 대신)
 
 ALPHA = "공개본에서 뺌"

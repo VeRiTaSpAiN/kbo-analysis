@@ -279,7 +279,7 @@ def today(ROS, OUT_C, date, teams, season, fallback=None, log=print, stage=None)
     """7번 5 · 6부 — 팀마다 그날 명단: ① 그 팀 그 시즌 직전 경기 명단
     → ② 그 시즌 경기가 아직 없으면(개막) fallback(2부 ENTRY, 비우면 최근 30경기 선수). 그 날짜 결장을 뺌.
     11-28 7번 점검(사용자) — 경기 전 명단 부르기를 지움 — 명단은 사용자가 정한 표로만 받음.
-    옛 판 `_bak/1128_7번점검_고칠것/_4_roster.py`.
+    옛 판은 백업 폴더에 있음.
     12-01 사용자 — stage 1(① 경기 전날)이면 그 날짜 결장을 빼지 않음(당일 결장은 전날에 모르는 정보)."""
     date = str(date)[:10]
     ent, src = {}, {}
@@ -302,7 +302,7 @@ def today(ROS, OUT_C, date, teams, season, fallback=None, log=print, stage=None)
     return ent, src
 
 
-# ============================================================ 4-2. 1군 등록 · 말소 기록(11-18 사용자 — 날짜별로 매일)
+# ============================================================ 4-2. 1군 등록 · 말소 기록(11-18 사용자 — 2027 시즌 날짜별 매일 실행을 위해 설계)
 MOVE_COLS = ["날짜", "팀", "구분", "투타", "선수", "코드", "사유", "출처"]
 MOVE_KINDS = ("개막", "등록", "말소", "이적")      # 11-30 사용자 — '이적' = 그 날짜부터 그 팀 1군에 넣고 다른 팀 1군에서 뺌(시즌 중 트레이드 — 팀 칸 = 새 팀)
 MOVE_ROLES = ("투수", "타자")
@@ -469,7 +469,7 @@ def apply_moves(ent, moves, ROS, date, season, find, OUT_C=None, log=print, stag
 
 def moves_from_roster(ROS, season, teams=None):
     """리허설용 — 원본 경기별 명단(그 시즌)에서 기록을 만듦: 팀 첫 경기 = '개막'(그날 전원), 그 뒤 경기마다 직전 경기와 달라진 선수 = 등록 · 말소.
-    출처 = '원본 경기별 명단(리허설)'. 실제 운영(2027)은 Claude 가 기사로 찾아 넣음."""
+    출처 = '원본 경기별 명단(리허설)'. 2027 시즌(설계)에는 Claude 가 기사로 찾아 넣음."""
     x = ROS[(ROS.season == str(season)) & (ROS.명단수 >= MIN_ROSTER)]
     rows = []
     for t, y in x.groupby("팀"):

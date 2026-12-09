@@ -55,7 +55,7 @@ import _3_re24 as RE
 try:
     import _4_engine_cfg as ECFG_M     # 12-05 사용자 — 3번 설정 숫자(`cfg_from_nb3`)
 except ImportError as _e:              # 리뷰 — .gitignore 파일이라 다른 PC · 클론에는 없을 수 있음
-    raise ImportError("`_4_팀/_4_engine_cfg.py`(엔진 설정 숫자 — .gitignore 대상)가 없습니다. C:\\KBO 의 그 파일을 같은 자리에 복사하세요") from _e
+    raise ImportError("`_4_팀/_4_engine_cfg.py`(엔진 설정 숫자 — .gitignore 대상)가 없습니다. 공개본에는 이 파일이 없어 실행할 수 없습니다") from _e
 import _4_adjusted as _adj        # 11-22 — 승률(9.21(a) · 리그규정 제2조)도 `_4_adjusted.kbo_rate`(분수 그대로) — round() 는 짝수 쪽 반올림
 import _digits
 import _4_ver as VER            # 11-30 — 엔진 제외 판정표(`VER.exc_table`) · 모듈 맨 위 import(계산 함수 지문이 따라가게)
